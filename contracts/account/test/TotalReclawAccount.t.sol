@@ -8,6 +8,7 @@ import {
 } from "account-abstraction/contracts/interfaces/PackedUserOperation.sol";
 import {SimpleAccount} from "account-abstraction/contracts/samples/SimpleAccount.sol";
 import {TotalReclawAccount} from "../contracts/TotalReclawAccount.sol";
+import {ISessionKeys} from "../contracts/ISessionKeys.sol";
 
 /// @dev Verbatim copy of the Log-emitting parts of
 ///      `contracts/EventfulDataEdge.sol` (fallback emits `Log(msg.data)`).
@@ -71,39 +72,9 @@ contract TotalReclawAccountTest is Test {
     // Constructor-less / CREATE2 determinism.
     // ============================================================
 
-    /// @dev Pinned-address test, mirroring `DataEdgeStagingCreate2.t.sol
-    ///      :69` -- NOT the removed `SessionKeyModule.t.sol`'s tautological
-    ///      version. `test_create2_address_unchanged_after_module_install`
-    ///      recomputes `keccak256(0xff || factory || salt || initCodeHash)`
-    ///      under different `vm.chainId` values and asserts the two
-    ///      recomputations agree with EACH OTHER -- but `block.chainid` is
-    ///      not an input to that expression at all, so it cannot fail
-    ///      regardless of bytecode; it is not a real test. This test
-    ///      instead pins the predicted address against an INDEPENDENTLY
-    ///      hardcoded literal, so an accidental change to the constructor,
-    ///      inheritance order, or compiler settings that alters
-    ///      `type(TotalReclawAccount).creationCode` surfaces as a failing
-    ///      assertion.
-    ///
-    ///      NOTE: this salt is a placeholder for THIS TEST ONLY, chosen to
-    ///      follow the existing `totalreclaw.<ContractName>.v1` naming
-    ///      convention (as used by the removed `DeploySessionKeyModule.s.sol`).
-    ///      It does not commit to an actual deployment salt -- that is
-    ///      decided by `2026-08-02-phase3-contract-deployment-plan.md`
-    ///      (out of scope for P3-1/P3-2/P3-4). If a different salt is
-    ///      chosen there, update this pin to match.
-    ///
-    ///      ALSO NOTE: solc's default metadata hash embeds a hash of the
-    ///      exact source text, so this pin is sensitive to ANY edit to
-    ///      `TotalReclawAccount.sol` -- including a pure `forge fmt`
-    ///      reformat, not just logic changes. That is intentional (it is
-    ///      what makes the test catch a real drift), but it means the pin
-    ///      legitimately needs regenerating after routine formatting too;
-    ///      that is not a sign anything is wrong. Nothing is deployed at
-    ///      this address yet, so regenerating it here has zero cost --
-    ///      contrast with `DataEdgeStagingCreate2.t.sol`'s pin, which
-    ///      tracks a REAL deployed contract and must never be "fixed" by
-    ///      just updating the literal.
+    /// @dev Pins the predicted implementation address against a literal, so a change to the
+    ///      constructor, the inheritance order or the compiler settings shows up. Nothing is
+    ///      deployed there. The salt is a placeholder until a deployment decides one.
     bytes32 internal constant TOTAL_RECLAW_ACCOUNT_SALT_V1 =
         keccak256("totalreclaw.TotalReclawAccount.v1");
 
@@ -146,7 +117,7 @@ contract TotalReclawAccountTest is Test {
     function test_pinned_implementation_create2_address() public pure {
         assertEq(
             _predictImplAddress(TOTAL_RECLAW_ACCOUNT_SALT_V1),
-            0xdAD6297485931d9a972714c2Cc23A85aa66CD8cA,
+            0xB0dDFD2E843E55b76d8AAf8219452aEc6A44e1E6,
             "TotalReclawAccount predicted implementation address drifted - update the deployment plan's pinned value if intentional"
         );
     }
@@ -208,15 +179,15 @@ contract TotalReclawAccountTest is Test {
     }
 
     /// @dev Regression test for the documented `_validateSignature`
-    ///      deviation: a signature that is neither a well-formed 65-byte
-    ///      owner-style signature NOR a valid lazy-install blob must NOT
+    ///      deviation: a signature that is not a well-formed 65-byte
+    ///      signature must NOT
     ///      revert `validateUserOp` -- it must return SIG_VALIDATION_FAILED
     ///      cleanly. A literal port of stock's `ECDSA.recover` (which
     ///      reverts on a malformed non-65-byte input) would fail this
     ///      test by reverting instead of returning 1.
     function test_malformed_signature_does_not_revert() public {
         bytes32 userOpHash = keccak256("garbage-sig");
-        bytes memory garbage = hex"deadbeef"; // 4 bytes -- not 65, not a decodable grant blob
+        bytes memory garbage = hex"deadbeef"; // 4 bytes, not 65
         PackedUserOperation memory op =
             _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), garbage);
 
@@ -235,344 +206,244 @@ contract TotalReclawAccountTest is Test {
     }
 
     // ============================================================
-    // Session-key path -- lazy install, steady state, replay, scope.
+    // Session keys: added by the owner on the chain, listed, with an
+    // end date, revoked for ever.
     // ============================================================
 
-    function test_first_call_installs_grant_and_emits_event() public {
-        bytes4[] memory sels = _twoSelectors();
-        TotalReclawAccount.PermissionGrant memory grant = _buildGrant(signer, DATA_EDGE, sels, 1);
-
-        bytes32 userOpHash = keccak256("first-userop");
-        bytes memory ecdsaSig = _signWithKey(signerPriv, userOpHash);
-        bytes memory sig = abi.encode(grant, ecdsaSig);
-        PackedUserOperation memory op =
-            _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"deadbeef"), sig);
-
-        vm.expectEmit(true, false, false, true, address(account));
-        emit TotalReclawAccount.SessionKeyInstalled(signer, 1);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, userOpHash, 0);
-        assertEq(vd, 0, "first install + execute must succeed");
-
-        assertTrue(account.isSessionKeyActive(signer));
-        (uint256 n,,, address tgt) = account.getSessionKeyGrant(signer);
-        assertEq(n, 1);
-        assertEq(tgt, DATA_EDGE);
+    /// @dev validationData of a good key signature: success, valid until `end`.
+    function _until(uint256 end) internal pure returns (uint256) {
+        return end << 160;
     }
 
-    function test_steady_state_userop_after_install_succeeds() public {
-        _installGrant(1);
-
-        bytes32 hash2 = keccak256("steady-state");
-        bytes memory ecdsaSig = _signWithKey(signerPriv, hash2);
-        PackedUserOperation memory op =
-            _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"42"), ecdsaSig);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, hash2, 0);
-        assertEq(vd, 0, "steady-state UserOp must succeed without re-sending the grant");
+    function _end() internal view returns (uint48) {
+        return uint48(block.timestamp + 90 days);
     }
 
-    function test_validate_rejects_unknown_target() public {
-        _installGrant(1);
-
-        bytes32 userOpHash = keccak256("wrong-target");
-        bytes memory ecdsaSig = _signWithKey(signerPriv, userOpHash);
-        bytes memory cd = _executeCallData(address(0xDEAD), 0, hex"00");
-        PackedUserOperation memory op = _makePackedOp(cd, ecdsaSig);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, userOpHash, 0);
-        assertEq(vd, 1, "out-of-scope target must SIG_VALIDATION_FAILED");
-    }
-
-    function test_validate_rejects_unknown_selector() public {
-        bytes4[] memory onlyExecute = new bytes4[](1);
-        onlyExecute[0] = EXECUTE_SEL;
-        TotalReclawAccount.PermissionGrant memory grant =
-            _buildGrant(signer, DATA_EDGE, onlyExecute, 1);
-        bytes32 installHash = keccak256("install-1");
-        bytes memory installSig = abi.encode(grant, _signWithKey(signerPriv, installHash));
-        PackedUserOperation memory installOp =
-            _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), installSig);
-        vm.prank(ENTRY_POINT);
-        assertEq(account.validateUserOp(installOp, installHash, 0), 0);
-
-        bytes32 hash2 = keccak256("batch-attempt");
-        bytes memory ecdsaSig = _signWithKey(signerPriv, hash2);
-        bytes memory batchCallData = abi.encodePacked(EXECUTE_BATCH_SEL, hex"00");
-        PackedUserOperation memory op = _makePackedOp(batchCallData, ecdsaSig);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, hash2, 0);
-        assertEq(vd, 1, "out-of-scope selector must SIG_VALIDATION_FAILED");
-    }
-
-    function test_validate_invalid_signature_returns_failed() public {
-        _installGrant(1);
-
-        bytes32 userOpHash = keccak256("op-x");
-        (, uint256 attackerPriv) = makeAddrAndKey("attacker-session");
-        bytes memory badSig = _signWithKey(attackerPriv, userOpHash);
-        PackedUserOperation memory op =
-            _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), badSig);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, userOpHash, 0);
-        assertEq(vd, 1, "wrong signer must SIG_VALIDATION_FAILED");
-    }
-
-    function test_nonzero_value_rejected() public {
-        _installGrant(1);
-
-        bytes32 userOpHash = keccak256("eth-transfer");
-        bytes memory ecdsaSig = _signWithKey(signerPriv, userOpHash);
-        bytes memory cd = _executeCallData(DATA_EDGE, 1 ether, hex"00");
-        PackedUserOperation memory op = _makePackedOp(cd, ecdsaSig);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, userOpHash, 0);
-        assertEq(vd, 1, "non-zero value must SIG_VALIDATION_FAILED");
-    }
-
-    function test_replay_nonce_protection() public {
-        _installGrant(1);
+    function _add(address key, uint48 end) internal {
         vm.prank(owner);
-        account.revokeSessionKey(signer);
-
-        TotalReclawAccount.PermissionGrant memory grant =
-            _buildGrant(signer, DATA_EDGE, _twoSelectors(), 1);
-        bytes32 hash2 = keccak256("replay-attempt");
-        bytes memory sig = abi.encode(grant, _signWithKey(signerPriv, hash2));
-        PackedUserOperation memory op = _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), sig);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, hash2, 0);
-        assertEq(vd, 1, "replayed nonce must SIG_VALIDATION_FAILED");
-
-        // Burn semantics: even a higher nonce cannot re-install this signer.
-        TotalReclawAccount.PermissionGrant memory grant2 =
-            _buildGrant(signer, DATA_EDGE, _twoSelectors(), 2);
-        bytes32 hash3 = keccak256("fresh-nonce");
-        bytes memory sig2 = abi.encode(grant2, _signWithKey(signerPriv, hash3));
-        PackedUserOperation memory op2 =
-            _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), sig2);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd2 = account.validateUserOp(op2, hash3, 0);
-        assertEq(vd2, 1, "revoked signer is burned: higher nonce must also fail");
+        account.addSessionKey(key, DATA_EDGE, end);
     }
 
-    function test_cross_chain_grant_replay_rejected() public {
-        TotalReclawAccount.PermissionGrant memory grant =
-            _buildGrant(signer, DATA_EDGE, _twoSelectors(), 1);
-        grant.chainId = 999; // not block.chainid
-        grant.masterSignature = _signWithKey(ownerPriv, account.grantDigest(grant));
-
-        bytes32 userOpHash = keccak256("cross-chain");
-        bytes memory sig = abi.encode(grant, _signWithKey(signerPriv, userOpHash));
-        PackedUserOperation memory op = _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), sig);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, userOpHash, 0);
-        assertEq(vd, 1, "cross-chain replay must be rejected");
+    function _key(uint256 i) internal returns (address) {
+        return makeAddr(string.concat("key", vm.toString(i)));
     }
 
-    function test_master_signature_mismatch_rejects() public {
-        (, uint256 attackerPriv) = makeAddrAndKey("attacker-master");
+    function test_add_lists_the_key_and_emits() public {
+        uint48 end = _end();
+        vm.expectEmit(true, true, false, true, address(account));
+        emit ISessionKeys.SessionKeyAdded(signer, DATA_EDGE, end);
+        _add(signer, end);
 
-        TotalReclawAccount.PermissionGrant memory grant =
-            _buildGrant(signer, DATA_EDGE, _twoSelectors(), 1);
-        bytes32 digest = account.grantDigest(grant);
-        grant.masterSignature = _signWithKey(attackerPriv, digest);
-
-        bytes32 userOpHash = keccak256("forged-master");
-        bytes memory sig = abi.encode(grant, _signWithKey(signerPriv, userOpHash));
-        PackedUserOperation memory op = _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), sig);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, userOpHash, 0);
-        assertEq(vd, 1, "forged master signature must be rejected");
-    }
-
-    /// @dev P3-3: a grant whose `verifyingContract` is NOT this account
-    ///      (e.g. a stale grant signed against some other address, or a
-    ///      would-be module address) must be rejected. This is the
-    ///      concrete regression test for the module -> account binding
-    ///      change documented in `_isGrantValid`.
-    function test_grant_rejects_wrong_verifying_contract() public {
-        TotalReclawAccount.PermissionGrant memory grant =
-            _buildGrant(signer, DATA_EDGE, _twoSelectors(), 1);
-        grant.verifyingContract = address(0xBEEF); // not address(account)
-        grant.masterSignature = _signWithKey(ownerPriv, account.grantDigest(grant));
-
-        bytes32 userOpHash = keccak256("wrong-verifying-contract");
-        bytes memory sig = abi.encode(grant, _signWithKey(signerPriv, userOpHash));
-        PackedUserOperation memory op = _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), sig);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, userOpHash, 0);
-        assertEq(vd, 1, "grant not bound to this account must be rejected");
-    }
-
-    function test_grant_rejects_wrong_account_binding() public {
-        TotalReclawAccount.PermissionGrant memory grant =
-            _buildGrant(signer, DATA_EDGE, _twoSelectors(), 1);
-        grant.account = address(0xBEEF); // not address(account)
-        grant.masterSignature = _signWithKey(ownerPriv, account.grantDigest(grant));
-
-        bytes32 userOpHash = keccak256("wrong-account-binding");
-        bytes memory sig = abi.encode(grant, _signWithKey(signerPriv, userOpHash));
-        PackedUserOperation memory op = _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), sig);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, userOpHash, 0);
-        assertEq(vd, 1, "grant bound to a different account must be rejected");
-    }
-
-    // ============================================================
-    // Revocation -- owner-gated, idempotent, actually blocks reuse.
-    // ============================================================
-
-    function test_revoke_repeat_is_harmless() public {
-        _installGrant(1);
+        ISessionKeys.SessionKey[] memory keys = account.getSessionKeys();
+        assertEq(keys.length, 1);
+        assertEq(keys[0].key, signer);
+        assertEq(keys[0].target, DATA_EDGE);
+        assertEq(keys[0].validUntil, end);
+        (address target, uint48 until, bool revoked) = account.getSessionKey(signer);
+        assertEq(target, DATA_EDGE);
+        assertEq(until, end);
+        assertFalse(revoked);
         assertTrue(account.isSessionKeyActive(signer));
+    }
 
+    function test_key_signature_returns_the_end_date() public {
+        uint48 end = _end();
+        _add(signer, end);
+        bytes32 h = keccak256("until");
+        PackedUserOperation memory op =
+            _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"42"), _signWithKey(signerPriv, h));
+        vm.prank(ENTRY_POINT);
+        assertEq(account.validateUserOp(op, h, 0), _until(end));
+    }
+
+    function test_unlisted_key_fails() public {
+        assertEq(_validate(_executeCallData(DATA_EDGE, 0, hex"00"), "unlisted"), 1);
+        assertFalse(account.isSessionKeyActive(signer));
+        assertEq(account.getSessionKeys().length, 0);
+    }
+
+    function test_key_signature_over_prefixed_hash_fails() public {
+        _add(signer, _end());
+        bytes32 h = keccak256("prefixed");
+        PackedUserOperation memory op =
+            _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), _signOwnerStyle(signerPriv, h));
+        vm.prank(ENTRY_POINT);
+        assertEq(account.validateUserOp(op, h, 0), 1);
+    }
+
+    function test_out_of_scope_calls_fail() public {
+        _add(signer, _end());
+        assertEq(_validate(_executeCallData(address(0xDEAD), 0, hex"00"), "target"), 1);
+        assertEq(_validate(_executeCallData(DATA_EDGE, 1 ether, hex"00"), "value"), 1);
+        assertEq(_validate(_executeCallData(address(account), 0, hex"00"), "self"), 1);
+        assertEq(_validate(abi.encodeCall(account.addSessionKey, (signer, DATA_EDGE, _end())), "add"), 1);
+        assertEq(_validate(abi.encodeCall(account.revokeSessionKey, (signer)), "revoke"), 1);
+        assertEq(_validate(abi.encodeCall(account.upgradeToAndCall, (address(1), "")), "upgrade"), 1);
+        assertEq(_validate(abi.encodeCall(account.withdrawDepositTo, (payable(signer), 1)), "deposit"), 1);
+        assertEq(_validate("", "empty"), 1);
+    }
+
+    function test_add_is_owner_only() public {
+        vm.prank(signer);
+        vm.expectRevert(bytes("only owner"));
+        account.addSessionKey(signer, DATA_EDGE, _end());
+
+        vm.prank(ENTRY_POINT);
+        vm.expectRevert(bytes("only owner"));
+        account.addSessionKey(signer, DATA_EDGE, _end());
+    }
+
+    function test_add_by_self_call() public {
+        bytes memory add = abi.encodeCall(account.addSessionKey, (signer, DATA_EDGE, _end()));
+        vm.prank(owner);
+        account.execute(address(account), 0, add);
+        assertTrue(account.isSessionKeyActive(signer));
+    }
+
+    function test_add_rejects_bad_input() public {
+        uint48 end = _end();
+        vm.startPrank(owner);
+        vm.expectRevert(ISessionKeys.InvalidSessionKey.selector);
+        account.addSessionKey(address(0), DATA_EDGE, end);
+        vm.expectRevert(ISessionKeys.InvalidSessionKey.selector);
+        account.addSessionKey(owner, DATA_EDGE, end);
+        vm.expectRevert(ISessionKeys.InvalidSessionTarget.selector);
+        account.addSessionKey(signer, address(0), end);
+        vm.expectRevert(ISessionKeys.InvalidSessionTarget.selector);
+        account.addSessionKey(signer, address(account), end);
+        vm.expectRevert(ISessionKeys.InvalidSessionTarget.selector);
+        account.addSessionKey(signer, ENTRY_POINT, end);
+        vm.expectRevert(ISessionKeys.InvalidEndDate.selector);
+        account.addSessionKey(signer, DATA_EDGE, 0);
+        vm.expectRevert(ISessionKeys.InvalidEndDate.selector);
+        account.addSessionKey(signer, DATA_EDGE, uint48(block.timestamp));
+        vm.stopPrank();
+        assertEq(account.getSessionKeys().length, 0);
+    }
+
+    function test_a_listed_key_cannot_be_changed() public {
+        uint48 end = _end();
+        _add(signer, end);
+        vm.prank(owner);
+        vm.expectRevert(ISessionKeys.SessionKeyExists.selector);
+        account.addSessionKey(signer, DATA_EDGE, end + 1);
+    }
+
+    function test_revoke_is_for_ever() public {
+        _add(signer, _end());
         vm.expectEmit(true, false, false, false, address(account));
-        emit TotalReclawAccount.SessionKeyRevoked(signer);
+        emit ISessionKeys.SessionKeyRevoked(signer);
         vm.prank(owner);
         account.revokeSessionKey(signer);
-        assertFalse(account.isSessionKeyActive(signer));
 
-        vm.expectEmit(true, false, false, false, address(account));
-        emit TotalReclawAccount.SessionKeyRevoked(signer);
-        vm.prank(owner);
-        account.revokeSessionKey(signer); // repeat: no revert, event again
         assertFalse(account.isSessionKeyActive(signer));
+        assertEq(account.getSessionKeys().length, 0);
+        assertEq(_validate(_executeCallData(DATA_EDGE, 0, hex"00"), "revoked"), 1);
+        (address target, uint48 until, bool revoked) = account.getSessionKey(signer);
+        assertEq(target, address(0));
+        assertEq(until, 0);
+        assertTrue(revoked);
+
+        vm.startPrank(owner);
+        vm.expectRevert(ISessionKeys.SessionKeyWasRevoked.selector);
+        account.addSessionKey(signer, DATA_EDGE, _end());
+        account.revokeSessionKey(signer); // repeat: no revert
+        vm.stopPrank();
     }
 
-    function _tryInstall(uint256 nonce, string memory label) internal returns (uint256) {
-        TotalReclawAccount.PermissionGrant memory grant =
-            _buildGrant(signer, DATA_EDGE, _twoSelectors(), nonce);
-        bytes32 h = keccak256(abi.encode(label, nonce));
-        bytes memory sig = abi.encode(grant, _signWithKey(signerPriv, h));
-        PackedUserOperation memory op = _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), sig);
-        vm.prank(ENTRY_POINT);
-        return account.validateUserOp(op, h, 0);
-    }
-
-    function test_revoke_uninstalled_signer_blocks_later_install() public {
-        vm.prank(owner);
-        account.revokeSessionKey(signer); // nothing installed yet
-        assertEq(_tryInstall(1, "a"), 1, "nonce 1 blocked");
-        assertEq(_tryInstall(5, "b"), 1, "nonce 5 blocked");
-        assertEq(_tryInstall(type(uint256).max, "c"), 1, "max nonce blocked");
-        assertFalse(account.isSessionKeyActive(signer));
-    }
-
-    function test_revoke_installed_signer_still_works() public {
-        _installGrant(3);
-        vm.prank(owner);
+    function test_revoke_of_an_unlisted_key_blocks_it() public {
+        vm.startPrank(owner);
         account.revokeSessionKey(signer);
-        assertFalse(account.isSessionKeyActive(signer));
-        assertEq(_validate(_batchOf(1), "post-revoke"), 1);
-        assertEq(_tryInstall(4, "after"), 1, "no grant installs after revoke");
+        vm.expectRevert(ISessionKeys.SessionKeyWasRevoked.selector);
+        account.addSessionKey(signer, DATA_EDGE, _end());
+        vm.stopPrank();
     }
 
-    function test_install_lower_nonce_than_installed_fails() public {
-        _installGrant(5);
-        assertEq(_tryInstall(3, "lo"), 1, "lower nonce rejected");
-        assertTrue(account.isSessionKeyActive(signer));
-    }
-
-    function test_install_identical_resend_validates_without_reinstall() public {
-        _installGrant(5);
-        vm.recordLogs();
-        assertEq(_tryInstall(5, "resend"), 0, "identical resend validates");
-        assertEq(vm.getRecordedLogs().length, 0, "no re-install event");
-        (uint256 n,,,) = account.getSessionKeyGrant(signer);
-        assertEq(n, 5);
-    }
-
-    function test_install_equal_nonce_different_grant_fails() public {
-        _installGrant(5);
-        bytes4[] memory one = new bytes4[](1);
-        one[0] = _twoSelectors()[0];
-        TotalReclawAccount.PermissionGrant memory g = _buildGrant(signer, DATA_EDGE, one, 5);
-        bytes32 h = keccak256("diff");
-        bytes memory sig = abi.encode(g, _signWithKey(signerPriv, h));
-        PackedUserOperation memory op = _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), sig);
-        vm.prank(ENTRY_POINT);
-        assertEq(account.validateUserOp(op, h, 0), 1, "equal nonce, different grant rejected");
-    }
-
-    function test_identical_resend_fails_after_burn() public {
-        _installGrant(5);
-        vm.prank(owner);
-        account.revokeSessionKey(signer);
-        assertEq(_tryInstall(5, "after-burn"), 1, "identical resend fails after burn");
-    }
-
-    function test_install_higher_nonce_than_installed_works() public {
-        _installGrant(5);
-        assertEq(_tryInstall(6, "hi"), 0, "higher nonce installs");
-        (uint256 n,,,) = account.getSessionKeyGrant(signer);
-        assertEq(n, 6);
-    }
-
-    function test_revoke_reverts_for_non_owner_caller() public {
-        _installGrant(1);
-        (address stranger,) = makeAddrAndKey("stranger");
-
-        vm.prank(stranger);
+    function test_revoke_is_owner_only() public {
+        _add(signer, _end());
+        vm.prank(signer);
         vm.expectRevert(bytes("only owner"));
         account.revokeSessionKey(signer);
     }
 
-    /// @dev Exercises the SPA's actual revoke pattern: an owner-signed
-    ///      UserOp whose callData is `execute(address(this), 0,
-    ///      abi.encodeCall(revokeSessionKey, (signer)))`, routed through
-    ///      `_requireFromEntryPointOrOwner` -> `execute` -> an inner call
-    ///      back to `address(this)`, landing on `onlyOwner`'s self-call
-    ///      branch (`msg.sender == address(this)`).
-    function test_revoke_via_self_call_execute_pattern() public {
-        _installGrant(1);
-        assertTrue(account.isSessionKeyActive(signer));
-
-        bytes memory revokeCalldata = abi.encodeCall(account.revokeSessionKey, (signer));
+    function test_revoke_via_self_call() public {
+        _add(signer, _end());
+        bytes memory revoke = abi.encodeCall(account.revokeSessionKey, (signer));
         vm.prank(owner);
-        account.execute(address(account), 0, revokeCalldata);
-
+        account.execute(address(account), 0, revoke);
         assertFalse(account.isSessionKeyActive(signer));
     }
 
-    function test_is_session_key_active_false_after_revoke() public {
-        _installGrant(1);
-        assertTrue(account.isSessionKeyActive(signer));
+    function test_revoke_keeps_the_other_keys() public {
+        uint48 end = _end();
+        for (uint256 i = 0; i < 3; i++) {
+            _add(_key(i), end);
+        }
         vm.prank(owner);
-        account.revokeSessionKey(signer);
-        assertFalse(account.isSessionKeyActive(signer));
+        account.revokeSessionKey(_key(0));
+
+        ISessionKeys.SessionKey[] memory keys = account.getSessionKeys();
+        assertEq(keys.length, 2);
+        assertTrue(account.isSessionKeyActive(_key(1)));
+        assertTrue(account.isSessionKeyActive(_key(2)));
+        assertTrue(keys[0].key != keys[1].key);
     }
 
-    function test_get_session_key_grant_empty_for_unknown_signer() public view {
-        (uint256 n, uint256 iAt, bytes4[] memory sels, address tgt) =
-            account.getSessionKeyGrant(address(0x1234));
-        assertEq(n, 0);
-        assertEq(iAt, 0);
-        assertEq(sels.length, 0);
-        assertEq(tgt, address(0));
+    function test_list_holds_at_most_eight_live_keys() public {
+        assertEq(account.MAX_SESSION_KEYS(), 8);
+        uint48 end = _end();
+        for (uint256 i = 0; i < 8; i++) {
+            _add(_key(i), end);
+        }
+        vm.prank(owner);
+        vm.expectRevert(ISessionKeys.TooManySessionKeys.selector);
+        account.addSessionKey(signer, DATA_EDGE, end);
+
+        vm.prank(owner);
+        account.revokeSessionKey(_key(3));
+        _add(signer, end);
+        assertEq(account.getSessionKeys().length, 8);
+    }
+
+    function test_ended_keys_are_listed_until_the_next_add_removes_them() public {
+        uint48 shortEnd = uint48(block.timestamp + 10);
+        uint48 longEnd = _end();
+        for (uint256 i = 0; i < 8; i++) {
+            _add(_key(i), i % 2 == 0 ? shortEnd : longEnd);
+        }
+        vm.warp(shortEnd);
+        assertTrue(account.isSessionKeyActive(_key(0)), "works at its last second");
+        vm.warp(shortEnd + 1);
+        assertFalse(account.isSessionKeyActive(_key(0)));
+        assertEq(account.getSessionKeys().length, 8);
+
+        _add(signer, longEnd);
+        assertEq(account.getSessionKeys().length, 5);
+        for (uint256 i = 0; i < 8; i++) {
+            assertEq(account.isSessionKeyActive(_key(i)), i % 2 == 1);
+        }
+        // An ended key that was dropped is not revoked: the owner may add it again.
+        _add(_key(0), longEnd);
+    }
+
+    function test_owner_can_always_validate_with_a_full_list() public {
+        for (uint256 i = 0; i < 8; i++) {
+            _add(_key(i), _end());
+        }
+        bytes32 h = keccak256("owner-full-list");
+        PackedUserOperation memory op =
+            _makePackedOp(hex"1234", _signOwnerStyle(ownerPriv, h));
+        vm.prank(ENTRY_POINT);
+        assertEq(account.validateUserOp(op, h, 0), 0);
     }
 
     // ============================================================
-    // executeBatch scope invariant (cred-6) -- the six tests ported from
-    // the removed `SessionKeyModule.t.sol`, adapted to call `validateUserOp`
-    // (pranked as the EntryPoint) against a real deployed proxy instead
-    // of a MockSmartAccount trampoline into the standalone module.
+    // executeBatch: every inner call is checked; one out of scope
+    // fails the whole batch.
     // ============================================================
 
     function test_malformed_executeBatch_calldata_rejected() public {
-        _installGrant(1);
+        _addKey();
 
         bytes32 hash2 = keccak256("malformed-batch");
         bytes memory ecdsaSig = _signWithKey(signerPriv, hash2);
@@ -580,12 +451,12 @@ contract TotalReclawAccountTest is Test {
         PackedUserOperation memory op = _makePackedOp(batchCallData, ecdsaSig);
 
         vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, hash2, 0);
+        uint256 vd = _verdict(account.validateUserOp(op, hash2, 0));
         assertEq(vd, 1, "malformed executeBatch payload must SIG_VALIDATION_FAILED");
     }
 
     function test_batch_rejects_out_of_scope_inner_call() public {
-        _installGrant(1);
+        _addKey();
 
         address[] memory targets = new address[](3);
         uint256[] memory values = new uint256[](3);
@@ -604,12 +475,12 @@ contract TotalReclawAccountTest is Test {
         PackedUserOperation memory op = _makePackedOp(cd, sig);
 
         vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, h, 0);
+        uint256 vd = _verdict(account.validateUserOp(op, h, 0));
         assertEq(vd, 1, "single out-of-scope inner must fail the whole batch");
     }
 
     function test_batch_accepts_all_in_scope_inner_calls() public {
-        _installGrant(1);
+        _addKey();
 
         bytes memory cd = _inScopeBatchCallData(3);
         bytes32 h = keccak256("all-in-scope-3");
@@ -617,12 +488,12 @@ contract TotalReclawAccountTest is Test {
         PackedUserOperation memory op = _makePackedOp(cd, sig);
 
         vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, h, 0);
+        uint256 vd = _verdict(account.validateUserOp(op, h, 0));
         assertEq(vd, 0, "all-in-scope batch must SIG_VALIDATION_SUCCESS");
     }
 
     function test_batch_rejects_nonzero_value_inner() public {
-        _installGrant(1);
+        _addKey();
 
         address[] memory targets = new address[](2);
         uint256[] memory values = new uint256[](2);
@@ -640,24 +511,24 @@ contract TotalReclawAccountTest is Test {
         PackedUserOperation memory op = _makePackedOp(cd, sig);
 
         vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, h, 0);
+        uint256 vd = _verdict(account.validateUserOp(op, h, 0));
         assertEq(vd, 1, "any nonzero value in batch must SIG_VALIDATION_FAILED");
     }
 
     /// @dev #542: DataEdge inner calls are raw protobuf with no selector;
     ///      the batch path must not require one (or even 4 bytes).
     function test_batch_accepts_selectorless_protobuf_inner_calls_2() public {
-        _installGrant(1);
+        _addKey();
         _assertBatchValidates(_rawProtobufBatch(2), "raw-pb-2", 0);
     }
 
     function test_batch_accepts_selectorless_protobuf_inner_calls_15() public {
-        _installGrant(1);
+        _addKey();
         _assertBatchValidates(_rawProtobufBatch(15), "raw-pb-15", 0);
     }
 
     function test_batch_accepts_empty_and_short_inner_data() public {
-        _installGrant(1);
+        _addKey();
         address[] memory targets = new address[](3);
         uint256[] memory values = new uint256[](3);
         bytes[] memory datas = new bytes[](3);
@@ -672,7 +543,7 @@ contract TotalReclawAccountTest is Test {
     }
 
     function test_batch_rejects_one_wrong_target_among_raw_protobuf_inners() public {
-        _installGrant(1);
+        _addKey();
         address[] memory targets = new address[](3);
         uint256[] memory values = new uint256[](3);
         bytes[] memory datas = new bytes[](3);
@@ -686,7 +557,7 @@ contract TotalReclawAccountTest is Test {
     }
 
     function test_batch_rejects_nonzero_value_among_raw_protobuf_inners() public {
-        _installGrant(1);
+        _addKey();
         address[] memory targets = new address[](3);
         uint256[] memory values = new uint256[](3);
         bytes[] memory datas = new bytes[](3);
@@ -700,7 +571,7 @@ contract TotalReclawAccountTest is Test {
     }
 
     function test_batch_rejects_mismatched_array_lengths() public {
-        _installGrant(1);
+        _addKey();
         // values too short
         {
             address[] memory targets = new address[](2);
@@ -729,26 +600,8 @@ contract TotalReclawAccountTest is Test {
         }
     }
 
-    /// @dev Outer-selector allowlist is unchanged: a grant that allows only
-    ///      `execute` must reject an `executeBatch` outer call even when
-    ///      every inner call is in scope.
-    function test_batch_rejects_outer_selector_not_in_allowlist() public {
-        bytes4[] memory onlyExecute = new bytes4[](1);
-        onlyExecute[0] = EXECUTE_SEL;
-        TotalReclawAccount.PermissionGrant memory grant =
-            _buildGrant(signer, DATA_EDGE, onlyExecute, 1);
-        bytes32 installH = keccak256("install-execute-only");
-        bytes memory installSig = abi.encode(grant, _signWithKey(signerPriv, installH));
-        PackedUserOperation memory installOp =
-            _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), installSig);
-        vm.prank(ENTRY_POINT);
-        assertEq(account.validateUserOp(installOp, installH, 0), 0, "install via execute");
-
-        _assertBatchValidates(_rawProtobufBatch(2), "outer-sel-not-allowed", 1);
-    }
-
     function test_batch_rejects_empty_batch() public {
-        _installGrant(1);
+        _addKey();
 
         address[] memory targets = new address[](0);
         uint256[] memory values = new uint256[](0);
@@ -760,7 +613,7 @@ contract TotalReclawAccountTest is Test {
         PackedUserOperation memory op = _makePackedOp(cd, sig);
 
         vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, h, 0);
+        uint256 vd = _verdict(account.validateUserOp(op, h, 0));
         assertEq(vd, 1, "empty executeBatch must SIG_VALIDATION_FAILED");
     }
 
@@ -769,7 +622,7 @@ contract TotalReclawAccountTest is Test {
     // non-canonical encodings, caps, lazy install, revoke.
     // ============================================================
 
-    /// @dev Put the REAL EventfulDataEdge runtime code at the grant target.
+    /// @dev Put the REAL EventfulDataEdge runtime code at the key's target.
     function _etchDataEdge() internal {
         vm.etch(DATA_EDGE, address(new EventfulDataEdge()).code);
     }
@@ -789,19 +642,26 @@ contract TotalReclawAccountTest is Test {
         return abi.encodePacked(EXECUTE_BATCH_SEL, abi.encode(targets, values, datas));
     }
 
+    /// @dev 0 = a good key signature (its end date is checked here), 1 = refused.
+    function _verdict(uint256 validationData) internal view returns (uint256) {
+        if (validationData == 1) return 1;
+        assertEq(validationData, (block.timestamp + 90 days) << 160, "end date of the key");
+        return 0;
+    }
+
     function _validate(bytes memory cd, string memory label) internal returns (uint256) {
         bytes32 h = keccak256(bytes(label));
         PackedUserOperation memory op = _makePackedOp(cd, _signWithKey(signerPriv, h));
         vm.prank(ENTRY_POINT);
-        return account.validateUserOp(op, h, 0);
+        return _verdict(account.validateUserOp(op, h, 0));
     }
 
     /// @dev Execute the SAME calldata that validated, as the EntryPoint,
     ///      against a real EventfulDataEdge; assert n Log events with the
-    ///      exact payloads, all emitted by the grant target.
+    ///      exact payloads, all emitted by the key's target.
     function _assertExecutesAsValidated(uint256 n) internal {
         _etchDataEdge();
-        _installGrant(1);
+        _addKey();
         bytes memory cd = _batchOf(n);
         assertEq(_validate(cd, "exec-validated"), 0, "must validate");
 
@@ -813,7 +673,7 @@ contract TotalReclawAccountTest is Test {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         assertEq(logs.length, n, "exactly n Log events");
         for (uint256 i = 0; i < n; i++) {
-            assertEq(logs[i].emitter, DATA_EDGE, "emitted by grant target");
+            assertEq(logs[i].emitter, DATA_EDGE, "emitted by key's target");
             assertEq(logs[i].topics[0], keccak256("Log(bytes)"));
             assertEq(abi.decode(logs[i].data, (bytes)), _payload(i), "exact payload");
         }
@@ -835,7 +695,7 @@ contract TotalReclawAccountTest is Test {
     /// @dev SimpleAccount.executeBatch accepts an empty `values[]`; the
     ///      validator must NOT (pins the stricter behaviour).
     function test_batch_rejects_empty_values_array_with_n_targets() public {
-        _installGrant(1);
+        _addKey();
         address[] memory targets = new address[](2);
         uint256[] memory values = new uint256[](0);
         bytes[] memory datas = new bytes[](2);
@@ -861,7 +721,7 @@ contract TotalReclawAccountTest is Test {
     // word 0..2 head offsets; targets array starts at word 3 (len), elems 4..
 
     function test_batch_rejects_dirty_target_upper_bits() public {
-        _installGrant(1);
+        _addKey();
         bytes memory cd = _batchOf(2);
         _setWord(cd, 4, _word(cd, 4) | (uint256(1) << 200));
         assertEq(_validate(cd, "dirty-target"), 1);
@@ -869,7 +729,7 @@ contract TotalReclawAccountTest is Test {
 
     function test_batch_accepts_trailing_bytes_and_executes_identically() public {
         _etchDataEdge();
-        _installGrant(1);
+        _addKey();
         bytes memory cd = bytes.concat(_batchOf(2), hex"deadbeefdeadbeef");
         assertEq(_validate(cd, "trailing"), 0);
         vm.recordLogs();
@@ -880,21 +740,21 @@ contract TotalReclawAccountTest is Test {
     }
 
     function test_batch_rejects_values_offset_aliased_onto_targets() public {
-        _installGrant(1);
+        _addKey();
         bytes memory cd = _batchOf(2);
         _setWord(cd, 1, _word(cd, 0)); // values := targets region (non-zero words)
         assertEq(_validate(cd, "alias-values"), 1);
     }
 
     function test_batch_rejects_oversized_length_word() public {
-        _installGrant(1);
+        _addKey();
         bytes memory cd = _batchOf(2);
         _setWord(cd, 3, uint256(1) << 64);
         assertEq(_validate(cd, "oversized-len"), 1);
     }
 
     function test_batch_rejects_datas_offset_out_of_bounds() public {
-        _installGrant(1);
+        _addKey();
         bytes memory cd = _batchOf(2);
         _setWord(cd, 2, cd.length + 0x1000);
         assertEq(_validate(cd, "datas-oob"), 1);
@@ -903,7 +763,7 @@ contract TotalReclawAccountTest is Test {
     /// @dev Differential fuzz: mutate one word of a valid batch (and
     ///      optionally truncate). Whenever validation returns 0, executing
     ///      the same calldata must make exactly as many calls as the
-    ///      decoded batch has entries, all to the grant target, none with
+    ///      decoded batch has entries, all to the key's target, none with
     ///      value, and must not revert.
     function testFuzz_validated_batch_executes_only_in_scope(
         uint256 idx,
@@ -912,7 +772,7 @@ contract TotalReclawAccountTest is Test {
         bool zeroWord
     ) public {
         _etchDataEdge();
-        _installGrant(1);
+        _addKey();
         vm.deal(address(account), 1 ether);
 
         bytes memory cd = _batchOf(3);
@@ -979,13 +839,13 @@ contract TotalReclawAccountTest is Test {
         PackedUserOperation memory op = _makePackedOp(cd, _signWithKey(signerPriv, h));
         vm.prank(ENTRY_POINT);
         uint256 g0 = gasleft();
-        uint256 vd = account.validateUserOp(op, h, 0);
+        uint256 vd = _verdict(account.validateUserOp(op, h, 0));
         used = g0 - gasleft();
         assertEq(vd, 0, label);
     }
 
     function test_batch_validation_gas_realistic_sizes() public {
-        _installGrant(1);
+        _addKey();
         uint256 small = _validateGas(_batchOfSized(8, 4096), "gas-8x4k"); // ~32 KB
         uint256 mid = _validateGas(_batchOfSized(4, 8192), "gas-4x8k"); // ~32 KB
         uint256 many = _validateGas(_batchOfSized(30, 1024), "gas-30x1k"); // ~30 KB
@@ -997,82 +857,23 @@ contract TotalReclawAccountTest is Test {
         assertLt(many, 1_000_000);
     }
 
-    // ---- grant-target guard (internal#542 review finding 6) ----
-
-    function _lazyInstallWith(address target, bytes memory cd, string memory label)
-        internal
-        returns (uint256)
-    {
-        TotalReclawAccount.PermissionGrant memory grant =
-            _buildGrant(signer, target, _twoSelectors(), 1);
-        bytes32 h = keccak256(bytes(label));
-        PackedUserOperation memory op =
-            _makePackedOp(cd, abi.encode(grant, _signWithKey(signerPriv, h)));
-        vm.prank(ENTRY_POINT);
-        return account.validateUserOp(op, h, 0);
-    }
-
-    function test_grant_rejects_target_equal_to_account() public {
-        bytes memory cd = _executeCallData(address(account), 0, hex"00");
-        assertEq(_lazyInstallWith(address(account), cd, "target-account"), 1);
-        assertFalse(account.isSessionKeyActive(signer));
-    }
-
-    function test_grant_rejects_target_equal_to_entrypoint() public {
-        bytes memory cd = _executeCallData(ENTRY_POINT, 0, hex"00");
-        assertEq(_lazyInstallWith(ENTRY_POINT, cd, "target-ep"), 1);
-        assertFalse(account.isSessionKeyActive(signer));
-    }
-
-    function test_batch_under_grant_targeting_account_or_entrypoint_fails() public {
-        address[2] memory bad = [address(account), ENTRY_POINT];
-        for (uint256 k = 0; k < 2; k++) {
-            address[] memory targets = new address[](2);
-            uint256[] memory values = new uint256[](2);
-            bytes[] memory datas = new bytes[](2);
-            targets[0] = bad[k];
-            targets[1] = bad[k];
-            bytes memory cd =
-                abi.encodePacked(EXECUTE_BATCH_SEL, abi.encode(targets, values, datas));
-            assertEq(_lazyInstallWith(bad[k], cd, k == 0 ? "batch-acct" : "batch-ep"), 1);
-            assertFalse(account.isSessionKeyActive(signer));
-            // and a later steady-state batch against the same target also fails
-            assertEq(_validate(cd, k == 0 ? "batch-acct-2" : "batch-ep-2"), 1);
-        }
-    }
-
     function test_batch_of_30_validates() public {
-        _installGrant(1);
+        _addKey();
         assertEq(_validate(_batchOf(30), "batch-30"), 0);
     }
 
-    /// @dev Lazy install where the FIRST session-key UserOp is a batch.
-    function test_lazy_install_first_userop_is_batch() public {
-        _etchDataEdge();
-        TotalReclawAccount.PermissionGrant memory grant =
-            _buildGrant(signer, DATA_EDGE, _twoSelectors(), 1);
-        bytes32 h = keccak256("lazy-batch");
-        bytes memory sig = abi.encode(grant, _signWithKey(signerPriv, h));
-        PackedUserOperation memory op = _makePackedOp(_batchOf(5), sig);
-        vm.prank(ENTRY_POINT);
-        assertEq(account.validateUserOp(op, h, 0), 0, "lazy install + batch validates");
-        assertTrue(account.isSessionKeyActive(signer), "grant installed");
-    }
-
     function test_batch_after_revoke_fails() public {
-        _installGrant(1);
+        _addKey();
         assertEq(_validate(_batchOf(2), "pre-revoke"), 0);
         vm.prank(owner);
         account.revokeSessionKey(signer);
         assertEq(_validate(_batchOf(2), "post-revoke"), 1);
     }
 
-    /// @dev Gas-budget assertion (cred-6 acceptance criteria, moved here from
-    ///      the removed `SessionKeyModule.t.sol`): per-inner-call validator
-    ///      overhead must be under 5K gas. The delta between a 2-inner and a
-    ///      6-inner batch, divided by 4, is the per-inner cost.
+    /// @dev Each further inner call may add less than 5K validation gas: the difference between
+    ///      a batch of 6 and one of 2, divided by 4.
     function test_session_key_batch_per_inner_gas_under_5k_budget() public {
-        _installGrant(1);
+        _addKey();
 
         bytes32 h2 = keccak256("batch-gas-2");
         bytes32 h6 = keccak256("batch-gas-6");
@@ -1083,13 +884,13 @@ contract TotalReclawAccountTest is Test {
 
         vm.prank(ENTRY_POINT);
         uint256 g0 = gasleft();
-        uint256 vd2 = account.validateUserOp(op2, h2, 0);
+        uint256 vd2 = _verdict(account.validateUserOp(op2, h2, 0));
         uint256 gas2 = g0 - gasleft();
         assertEq(vd2, 0, "2-inner in-scope batch must succeed");
 
         vm.prank(ENTRY_POINT);
         uint256 g1 = gasleft();
-        uint256 vd6 = account.validateUserOp(op6, h6, 0);
+        uint256 vd6 = _verdict(account.validateUserOp(op6, h6, 0));
         uint256 gas6 = g1 - gasleft();
         assertEq(vd6, 0, "6-inner in-scope batch must succeed");
 
@@ -1099,130 +900,12 @@ contract TotalReclawAccountTest is Test {
     }
 
     // ============================================================
-    // cred-9 cross-language parity fixture -- moved here from the removed
-    // `SessionKeyModule.t.sol`. Loads `tests/parity/fixtures/session-key-grant-v1.json`
-    // and asserts the account's EIP-712 grant digest + ecrecover'd master
-    // EOA match the values the TS and Python grant builders commit to.
-    // Uses the production `grantDigest` (not a test-side mirror), so this
-    // locks the wire format the account actually validates.
-    // ============================================================
-
-    string internal constant PARITY_FIXTURE = "../../tests/parity/fixtures/session-key-grant-v1.json";
-
-    function test_parity_fixture_matches_grant_digest_and_recovers_master() public view {
-        string memory json = vm.readFile(PARITY_FIXTURE);
-
-        TotalReclawAccount.PermissionGrant memory g;
-        g.version = uint8(vm.parseJsonUint(json, ".grant.version"));
-        g.account = vm.parseJsonAddress(json, ".grant.account");
-        g.signer = vm.parseJsonAddress(json, ".grant.signer");
-        g.target = vm.parseJsonAddress(json, ".grant.scope.target");
-        // valueMax / nonce / issuedAt are JSON strings (uint256-safe across languages).
-        g.valueMax = vm.parseUint(vm.parseJsonString(json, ".grant.scope.valueMax"));
-        g.nonce = vm.parseUint(vm.parseJsonString(json, ".grant.nonce"));
-        g.issuedAt = vm.parseUint(vm.parseJsonString(json, ".grant.issuedAt"));
-        g.chainId = vm.parseJsonUint(json, ".domain.chainId");
-        g.verifyingContract = vm.parseJsonAddress(json, ".domain.verifyingContract");
-        g.masterSignature = vm.parseJsonBytes(json, ".ecdsa_signature");
-
-        // bytes4[] -- no native parseJsonBytes4Array; read each as bytes + cast.
-        g.selectors = new bytes4[](2);
-        g.selectors[0] = bytes4(vm.parseJsonBytes(json, ".grant.scope.selectors[0]"));
-        g.selectors[1] = bytes4(vm.parseJsonBytes(json, ".grant.scope.selectors[1]"));
-        assertEq(g.selectors[0], EXECUTE_SEL, "fixture selectors[0] is execute");
-        assertEq(g.selectors[1], EXECUTE_BATCH_SEL, "fixture selectors[1] is executeBatch");
-
-        bytes32 expectedDigest = vm.parseJsonBytes32(json, ".eip712_hash");
-        address expectedMaster = vm.parseJsonAddress(json, ".accounts.master_address");
-
-        // 1. The account's grantDigest matches the fixture.
-        assertEq(account.grantDigest(g), expectedDigest, "grantDigest matches fixture.eip712_hash");
-
-        // 2. ecrecover on fixture sig + digest recovers the master EOA -- the
-        //    primitive the lazy-install path uses to authorise a grant.
-        (bytes32 r, bytes32 s, uint8 v) = _splitSig65(g.masterSignature);
-        assertEq(ecrecover(expectedDigest, v, r, s), expectedMaster, "ecrecover yields fixture master EOA");
-    }
-
-    function test_parity_fixture_install_blob_decodes_to_same_grant() public view {
-        string memory json = vm.readFile(PARITY_FIXTURE);
-
-        // The fixture's install blob must decode through the account's own
-        // `_decodeInstallSig`: `(PermissionGrant, bytes)`.
-        (TotalReclawAccount.PermissionGrant memory g, bytes memory sessionSig) =
-            account._decodeInstallSig(vm.parseJsonBytes(json, ".abi_encoded_install_sig"));
-
-        assertEq(uint256(g.version), vm.parseJsonUint(json, ".grant.version"));
-        assertEq(g.account, vm.parseJsonAddress(json, ".grant.account"));
-        assertEq(g.signer, vm.parseJsonAddress(json, ".grant.signer"));
-        assertEq(g.target, vm.parseJsonAddress(json, ".grant.scope.target"));
-        assertEq(g.chainId, vm.parseJsonUint(json, ".domain.chainId"));
-        assertEq(g.verifyingContract, vm.parseJsonAddress(json, ".domain.verifyingContract"));
-        assertEq(g.selectors.length, 2);
-        assertEq(g.selectors[0], EXECUTE_SEL);
-        assertEq(g.selectors[1], EXECUTE_BATCH_SEL);
-        assertEq(g.masterSignature.length, 65);
-
-        // The trailing session-side sig must recover to the fixture's session
-        // EOA over the raw (un-prefixed) userOpHash, as the steady-state path does.
-        bytes32 mockUserOpHash = vm.parseJsonBytes32(json, ".session.mock_user_op_hash");
-        (bytes32 r, bytes32 s, uint8 v) = _splitSig65(sessionSig);
-        assertEq(
-            ecrecover(mockUserOpHash, v, r, s),
-            vm.parseJsonAddress(json, ".accounts.session_address"),
-            "trailing session sig recovers to session EOA"
-        );
-    }
-
-    // ============================================================
     // Helpers.
     // ============================================================
 
-    function _splitSig65(bytes memory sig) internal pure returns (bytes32 r, bytes32 s, uint8 v) {
-        require(sig.length == 65, "sig length");
-        // solhint-disable-next-line no-inline-assembly
-        assembly {
-            r := mload(add(sig, 0x20))
-            s := mload(add(sig, 0x40))
-            v := byte(0, mload(add(sig, 0x60)))
-        }
-    }
-
-    function _twoSelectors() internal pure returns (bytes4[] memory s) {
-        s = new bytes4[](2);
-        s[0] = EXECUTE_SEL;
-        s[1] = EXECUTE_BATCH_SEL;
-    }
-
-    function _buildGrant(
-        address _signer,
-        address _target,
-        bytes4[] memory _selectors,
-        uint256 _nonce
-    ) internal view returns (TotalReclawAccount.PermissionGrant memory g) {
-        g.version = 1;
-        g.account = address(account);
-        g.signer = _signer;
-        g.target = _target;
-        g.selectors = _selectors;
-        g.valueMax = 0;
-        g.nonce = _nonce;
-        g.issuedAt = block.timestamp;
-        g.chainId = block.chainid;
-        g.verifyingContract = address(account); // P3-3: bound to the ACCOUNT
-        g.masterSignature = _signWithKey(ownerPriv, account.grantDigest(g));
-    }
-
-    function _installGrant(uint256 nonce) internal {
-        TotalReclawAccount.PermissionGrant memory grant =
-            _buildGrant(signer, DATA_EDGE, _twoSelectors(), nonce);
-        bytes32 userOpHash = keccak256(abi.encode("install-helper", nonce));
-        bytes memory sig = abi.encode(grant, _signWithKey(signerPriv, userOpHash));
-        PackedUserOperation memory op = _makePackedOp(_executeCallData(DATA_EDGE, 0, hex"00"), sig);
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(op, userOpHash, 0);
-        assertEq(vd, 0, "_installGrant helper: install must succeed");
+    function _addKey() internal {
+        vm.prank(owner);
+        account.addSessionKey(signer, DATA_EDGE, uint48(block.timestamp + 90 days));
     }
 
     /// @dev Owner-path signature: EIP-191-prefixed, matching stock
@@ -1283,7 +966,7 @@ contract TotalReclawAccountTest is Test {
         bytes32 h = keccak256(bytes(label));
         PackedUserOperation memory op = _makePackedOp(cd, _signWithKey(signerPriv, h));
         vm.prank(ENTRY_POINT);
-        assertEq(account.validateUserOp(op, h, 0), expected, label);
+        assertEq(_verdict(account.validateUserOp(op, h, 0)), expected, label);
     }
 
     function _makePackedOp(bytes memory callData, bytes memory sig)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 pragma solidity ^0.8.24;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 import {
     PackedUserOperation
 } from "account-abstraction/contracts/interfaces/PackedUserOperation.sol";
@@ -9,374 +9,416 @@ import {IEntryPoint} from "account-abstraction/contracts/interfaces/IEntryPoint.
 import {SimpleAccount} from "account-abstraction/contracts/samples/SimpleAccount.sol";
 import {SimpleAccountFactory} from "account-abstraction/contracts/samples/SimpleAccountFactory.sol";
 import {TotalReclawAccount} from "../contracts/TotalReclawAccount.sol";
+import {ISessionKeys} from "../contracts/ISessionKeys.sol";
 
 /**
- * @title TotalReclawAccountForkTest
- * @notice Option E Phase 3 (P3-4) — "the highest-value test in the phase"
- *         (phase3-impl spec §3.4). Forks live Gnosis mainnet, upgrades the
- *         REAL, already-deployed, already-in-use Smart Account
- *         (`0x2c0CF74B2b76110708CA431796367779e3738250`, 66 UserOps of
- *         history as of the block this was last verified against — see
- *         the PR description for the live `cast` output), and asserts the
- *         upgrade is exactly as behaviour-preserving as the account-model
- *         memo's on-chain simulation (§2.4) predicted.
- *
- *         READ-ONLY. This forks a public RPC and never broadcasts a
- *         transaction — every state change here (`vm.prank` + a call) is
- *         local to the forked EVM instance Foundry spins up in-process and
- *         is discarded when the test ends.
- *
- *         Network dependency: needs an RPC endpoint. Defaults to the
- *         public `https://rpc.gnosischain.com` (same one used throughout
- *         this investigation and in `hardhat.config.ts`'s default);
- *         override with `GNOSIS_RPC_URL` if you have a private endpoint
- *         and want less exposure to public-RPC flakiness/rate limits.
+ * @notice Whole operations through the real EntryPoint on a local copy of Gnosis, with the real
+ *         account factory and the real staging storage contract. Nothing is broadcast: every
+ *         change lives in the in-process fork. Override the RPC with `GNOSIS_RPC_URL`.
  */
 contract TotalReclawAccountForkTest is Test {
-    // Live Gnosis mainnet addresses. Verified live 2026-08-17 (owner(),
-    // ERC-1967 implementation slot, EntryPoint nonce, and the factory's
-    // accountImplementation() all re-checked via `cast call`/`cast
-    // storage` against https://rpc.gnosischain.com immediately before
-    // writing this file — see the PR description for the exact commands
-    // and output). Re-verify before contract freeze; these are exactly
-    // the kind of addresses the account-model memo (§2) warns can need
-    // re-confirming as ecosystem state moves.
     address internal constant REAL_ACCOUNT = 0x2c0CF74B2b76110708CA431796367779e3738250;
     address internal constant REAL_OWNER = 0x9858EfFD232B4033E47d90003D41EC34EcaEda94;
-    address internal constant FACTORY = 0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985;
-    address internal constant ENTRY_POINT = 0x0000000071727De22E5E9d8BAf0edAc6f37da032;
-    /// @dev Staging DataEdge (`0xE7a4D2…`) — used as an arbitrary-but-
-    ///      realistic grant target in the signature-path test below. Not
-    ///      actually written to (validateUserOp only, no execute).
-    address internal constant DATA_EDGE_STAGING = 0xE7a4D2677B686e13775Ba9092631089e35F0BB91;
+    SimpleAccountFactory internal constant FACTORY =
+        SimpleAccountFactory(0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985);
+    IEntryPoint internal constant ENTRY_POINT =
+        IEntryPoint(0x0000000071727De22E5E9d8BAf0edAc6f37da032);
+    /// @dev Staging `EventfulDataEdgeV2`: emits `Log(msg.sender, msg.data)`.
+    address internal constant DATA_EDGE = 0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6;
 
-    /// @dev ERC-1967 implementation slot:
-    ///      bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1).
     bytes32 internal constant ERC1967_IMPL_SLOT =
         0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
+    bytes32 internal constant LOG_TOPIC = keccak256("Log(address,bytes)");
+    uint256 internal constant SALT = uint256(keccak256("totalreclaw.fork-test.v2"));
 
-    bytes4 internal constant EXECUTE_SEL = 0xb61d27f6;
-    bytes4 internal constant EXECUTE_BATCH_SEL = 0x47e1da2a;
+    /// @dev The signature clients send when they ask for a gas estimate.
+    bytes internal constant DUMMY_SIGNATURE =
+        hex"fffffffffffffffffffffffffffffff0000000000000000000000000000000007aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1c";
 
-    function _fork() internal {
-        string memory rpc = vm.envOr("GNOSIS_RPC_URL", string("https://rpc.gnosischain.com"));
-        vm.createSelectFork(rpc);
+    TotalReclawAccount internal impl;
+    address internal owner;
+    uint256 internal ownerPriv;
+    address internal key;
+    uint256 internal keyPriv;
+    /// @dev The account address of `owner`, before and after it exists.
+    address payable internal account;
+
+    function setUp() public {
+        vm.createSelectFork(vm.envOr("GNOSIS_RPC_URL", string("https://rpc.gnosischain.com")));
+        impl = new TotalReclawAccount();
+        (owner, ownerPriv) = makeAddrAndKey("fork-v2-owner");
+        (key, keyPriv) = makeAddrAndKey("fork-v2-key");
+        account = payable(FACTORY.getAddress(owner, SALT));
+        vm.deal(account, 10 ether); // no paymaster in these tests
     }
 
-    // ============================================================
-    // Test 1 — the real, already-in-use account. State preservation only
-    // (no signing needed: we do not have REAL_OWNER's private key, and we
-    // should not need it — vm.prank spoofs msg.sender, which is all
-    // `_onlyOwner()` and `_requireFromEntryPointOrOwner()` check).
-    // ============================================================
+    // ---- the real, already used account ------------------------------------
 
-    function test_fork_upgrade_preserves_real_account_state() public {
-        _fork();
-
-        SimpleAccount realAccount = SimpleAccount(payable(REAL_ACCOUNT));
-
-        address ownerBefore = realAccount.owner();
-        bytes32 slot0Before = vm.load(REAL_ACCOUNT, bytes32(uint256(0)));
-        uint256 nonceBefore = IEntryPoint(ENTRY_POINT).getNonce(REAL_ACCOUNT, 0);
-
-        assertEq(ownerBefore, REAL_OWNER, "sanity: live owner must match the last-verified value");
-
-        TotalReclawAccount newImpl = new TotalReclawAccount();
-
-        // Owner EOA calls upgradeToAndCall DIRECTLY. This is exactly the
-        // "escape hatch" path verified live in the account-model memo §2.4
-        // (its 2nd `cast call` simulation, `--from` the owner EOA) and
-        // written down as the B1 mitigation in the audit-risk memo §5:
-        // no bundler, no paymaster, no UserOp signature needed.
-        vm.prank(REAL_OWNER);
-        realAccount.upgradeToAndCall(address(newImpl), "");
-
-        // ---- the account-model memo's own state-preservation claims, re-asserted post-upgrade ----
-        assertEq(realAccount.owner(), ownerBefore, "owner() must be unchanged after upgrade");
-        assertEq(
-            vm.load(REAL_ACCOUNT, bytes32(uint256(0))),
-            slot0Before,
-            "raw slot 0 must be byte-identical after upgrade"
-        );
-        assertEq(
-            IEntryPoint(ENTRY_POINT).getNonce(REAL_ACCOUNT, 0),
-            nonceBefore,
-            "EntryPoint nonce must be unchanged by the upgrade itself (no UserOp was submitted)"
-        );
-        assertEq(
-            address(uint160(uint256(vm.load(REAL_ACCOUNT, ERC1967_IMPL_SLOT)))),
-            address(newImpl),
-            "proxy must now delegate to TotalReclawAccount (upgrade actually landed)"
-        );
-
-        // Functional continuity beyond just reading storage: the owner EOA
-        // can still drive execute() directly post-upgrade, exactly as
-        // before (0-value, no-op call to itself -- proves the
-        // owner-authorization path still works end to end, not just that
-        // a view function returns the same value).
-        vm.prank(REAL_OWNER);
-        realAccount.execute(REAL_OWNER, 0, "");
-    }
-
-    function test_fork_upgrade_is_idempotent_on_real_account() public {
-        _fork();
-        SimpleAccount realAccount = SimpleAccount(payable(REAL_ACCOUNT));
-        TotalReclawAccount newImpl = new TotalReclawAccount();
+    function test_upgrade_preserves_the_real_account() public {
+        SimpleAccount real = SimpleAccount(payable(REAL_ACCOUNT));
+        assertEq(real.owner(), REAL_OWNER, "sanity");
+        bytes32 slot0 = vm.load(REAL_ACCOUNT, bytes32(0));
+        uint256 nonce = ENTRY_POINT.getNonce(REAL_ACCOUNT, 0);
 
         vm.prank(REAL_OWNER);
-        realAccount.upgradeToAndCall(address(newImpl), "");
-        assertEq(
-            address(uint160(uint256(vm.load(REAL_ACCOUNT, ERC1967_IMPL_SLOT)))), address(newImpl)
-        );
+        real.upgradeToAndCall(address(impl), "");
 
-        // Running the exact same upgrade a second time must not revert or
-        // change anything further (account-model memo §7's rollout plan
-        // explicitly calls out upgrade idempotence as a requirement, and
-        // §2.4 confirms an OZ v5 UUPS no-op re-upgrade to the SAME address
-        // succeeds).
+        assertEq(real.owner(), REAL_OWNER);
+        assertEq(vm.load(REAL_ACCOUNT, bytes32(0)), slot0);
+        assertEq(ENTRY_POINT.getNonce(REAL_ACCOUNT, 0), nonce);
+        assertEq(_implOf(REAL_ACCOUNT), address(impl));
+        assertEq(TotalReclawAccount(payable(REAL_ACCOUNT)).getSessionKeys().length, 0);
+
         vm.prank(REAL_OWNER);
-        realAccount.upgradeToAndCall(address(newImpl), "");
-        assertEq(
-            address(uint160(uint256(vm.load(REAL_ACCOUNT, ERC1967_IMPL_SLOT)))),
-            address(newImpl),
-            "re-running the same upgrade must be harmless"
-        );
+        real.execute(REAL_OWNER, 0, "");
+        vm.prank(REAL_OWNER);
+        real.upgradeToAndCall(address(impl), ""); // a second time is harmless
+        assertEq(_implOf(REAL_ACCOUNT), address(impl));
     }
 
-    // ============================================================
-    // Test 2 — a FRESH account, deployed through the REAL, LIVE factory
-    // (same factory + same baseline implementation the real account
-    // above was originally created with), owned by a Foundry-controlled
-    // keypair so the full validateUserOp signature paths can actually be
-    // exercised (we do not, and should not, have REAL_OWNER's private
-    // key). This is what lets this file assert the three signature-shaped
-    // bullets the spec calls for: owner-signed validates, session-key
-    // validates, out-of-scope does not.
-    // ============================================================
+    // ---- connect in one operation -------------------------------------------
 
-    /// @dev Split into four smaller tests (each calling this + `_installSessionKey`
-    ///      helper below) rather than one large function -- the original,
-    ///      single-function version tripped solc's "stack too deep" under
-    ///      the legacy (non-IR) codegen this package deliberately keeps
-    ///      (see `foundry.toml`'s `via_ir = false`, matching the outer
-    ///      project). Splitting is also better test hygiene: one failure
-    ///      now names exactly which property broke.
-    function test_fork_owner_signed_userop_validates_on_factory_account() public {
-        (TotalReclawAccount account,, uint256 freshOwnerPriv,,) = _deployFreshUpgradedAccount();
-
-        bytes32 ownerOpHash = keccak256("fork-owner-op");
-        bytes memory ownerSig = _signOwnerStyle(freshOwnerPriv, ownerOpHash);
-        PackedUserOperation memory ownerOp = _makePackedOp(
-            address(account), _executeCallData(DATA_EDGE_STAGING, 0, hex"00"), ownerSig
+    function test_new_account_is_created_upgraded_and_given_a_key_in_one_operation() public {
+        assertEq(account.code.length, 0, "sanity: not created yet");
+        uint48 end = _end();
+        PackedUserOperation memory op = _op(_connectCall(key, end));
+        op.initCode = abi.encodePacked(
+            address(FACTORY), abi.encodeCall(FACTORY.createAccount, (owner, SALT))
         );
+        _sendAsOwner(op);
 
-        vm.prank(ENTRY_POINT);
-        assertEq(
-            account.validateUserOp(ownerOp, ownerOpHash, 0),
-            0,
-            "owner-signed UserOp must validate post-upgrade, on the real factory + real baseline impl"
-        );
+        _assertConnected(end);
+        _sendAsKey(_op(_rawBatch(3)));
     }
 
-    function test_fork_session_key_validates_on_factory_account() public {
-        (
-            TotalReclawAccount account,
-            address freshOwner,
-            uint256 freshOwnerPriv,
-            address freshSigner,
-            uint256 freshSignerPriv
-        ) = _deployFreshUpgradedAccount();
-        _installSessionKey(account, freshOwner, freshOwnerPriv, freshSigner, freshSignerPriv, 1);
-        assertTrue(account.isSessionKeyActive(freshSigner));
+    function test_used_account_is_upgraded_and_given_a_key_in_one_operation() public {
+        FACTORY.createAccount(owner, SALT);
+        vm.recordLogs();
+        _sendAsOwner(_op(_write(hex"0a01")));
+        assertEq(_writes(), 1, "sanity: it writes before the upgrade");
 
-        bytes32 steadyHash = keccak256("fork-steady-state");
-        bytes memory steadySig = _signWithKey(freshSignerPriv, steadyHash);
-        PackedUserOperation memory steadyOp = _makePackedOp(
-            address(account), _executeCallData(DATA_EDGE_STAGING, 0, hex"01"), steadySig
-        );
+        uint48 end = _end();
+        _sendAsOwner(_op(_connectCall(key, end)));
 
-        vm.prank(ENTRY_POINT);
-        assertEq(
-            account.validateUserOp(steadyOp, steadyHash, 0),
-            0,
-            "session-key steady-state UserOp must validate"
-        );
+        _assertConnected(end);
+        vm.recordLogs();
+        _sendAsKey(_op(_rawBatch(15)));
+        assertEq(_writes(), 15);
+        vm.recordLogs();
+        _sendAsOwner(_op(_write(hex"0a02")));
+        assertEq(_writes(), 1, "the owner writes as before");
     }
 
-    function test_fork_out_of_scope_userop_rejected_on_factory_account() public {
-        (
-            TotalReclawAccount account,
-            address freshOwner,
-            uint256 freshOwnerPriv,
-            address freshSigner,
-            uint256 freshSignerPriv
-        ) = _deployFreshUpgradedAccount();
-        _installSessionKey(account, freshOwner, freshOwnerPriv, freshSigner, freshSignerPriv, 1);
-
-        bytes32 badHash = keccak256("fork-out-of-scope");
-        bytes memory badSig = _signWithKey(freshSignerPriv, badHash);
-        PackedUserOperation memory badOp = _makePackedOp(
-            address(account),
-            _executeCallData(address(0xBADC0DE), 0, hex"00"), // wrong target
-            badSig
+    function test_second_key_needs_no_second_upgrade() public {
+        _connect();
+        (address key2, uint256 key2Priv) = makeAddrAndKey("fork-v2-key-2");
+        _sendAsOwner(
+            _op(_self(abi.encodeCall(TotalReclawAccount.addSessionKey, (key2, DATA_EDGE, _end()))))
         );
-
-        vm.prank(ENTRY_POINT);
-        assertEq(
-            account.validateUserOp(badOp, badHash, 0),
-            1,
-            "out-of-scope target must SIG_VALIDATION_FAILED, even on a real upgraded factory-deployed account"
-        );
+        vm.recordLogs();
+        _send(_op(_rawBatch(2)), key2Priv);
+        _sendAsKey(_op(_rawBatch(2)));
+        assertEq(_writes(), 4);
     }
 
-    /// @dev B4 mitigation, exercised end to end on a real, upgraded,
-    ///      factory-deployed account: revoke actually blocks reuse, not
-    ///      just flips a view function.
-    function test_fork_revocation_blocks_reuse_on_factory_account() public {
-        (
-            TotalReclawAccount account,
-            address freshOwner,
-            uint256 freshOwnerPriv,
-            address freshSigner,
-            uint256 freshSignerPriv
-        ) = _deployFreshUpgradedAccount();
-        _installSessionKey(account, freshOwner, freshOwnerPriv, freshSigner, freshSignerPriv, 1);
+    // ---- end date and revoke ------------------------------------------------
 
-        vm.prank(freshOwner);
-        account.revokeSessionKey(freshSigner);
-        assertFalse(account.isSessionKeyActive(freshSigner));
+    function test_the_chain_refuses_a_key_after_its_end_date() public {
+        uint48 end = _connect();
+        vm.warp(end);
+        _sendAsKey(_op(_rawBatch(2)));
 
-        bytes32 revokedHash = keccak256("fork-post-revoke");
-        bytes memory revokedSig = _signWithKey(freshSignerPriv, revokedHash);
-        PackedUserOperation memory revokedOp = _makePackedOp(
-            address(account), _executeCallData(DATA_EDGE_STAGING, 0, hex"00"), revokedSig
-        );
-
-        vm.prank(ENTRY_POINT);
-        assertEq(
-            account.validateUserOp(revokedOp, revokedHash, 0),
-            1,
-            "a revoked session key must no longer validate"
-        );
+        vm.warp(uint256(end) + 1);
+        _expectRefused(_op(_rawBatch(2)), keyPriv, "AA22 expired or not due");
+        _sendAsOwner(_op(_write(hex"0a03")));
     }
 
-    // ============================================================
-    // Helpers.
-    // ============================================================
+    function test_revoke_stops_the_key() public {
+        _connect();
+        _sendAsOwner(_op(_self(abi.encodeCall(TotalReclawAccount.revokeSessionKey, (key)))));
 
-    /// @dev Forks Gnosis, deploys a fresh account through the REAL, LIVE
-    ///      factory (owned by a Foundry-controlled keypair, since we do
-    ///      not and should not have REAL_OWNER's private key), and
-    ///      upgrades it to a fresh `TotalReclawAccount` implementation --
-    ///      the same factory + same baseline implementation the real
-    ///      account in test 1 was originally created with.
-    function _deployFreshUpgradedAccount()
+        assertEq(TotalReclawAccount(account).getSessionKeys().length, 0);
+        _expectRefused(_op(_rawBatch(2)), keyPriv, "AA24 signature error");
+    }
+
+    function test_the_key_cannot_do_anything_but_write() public {
+        _connect();
+        bytes[] memory calls = new bytes[](7);
+        calls[0] = _self(abi.encodeCall(SimpleAccount.execute, (DATA_EDGE, 0, "")));
+        calls[1] = _self(abi.encodeCall(TotalReclawAccount.addSessionKey, (owner, DATA_EDGE, 1)));
+        calls[2] = _self(abi.encodeCall(TotalReclawAccount.revokeSessionKey, (key)));
+        calls[3] = abi.encodeCall(impl.upgradeToAndCall, (address(impl), ""));
+        calls[4] = abi.encodeCall(SimpleAccount.execute, (DATA_EDGE, 1, ""));
+        calls[5] = abi.encodeCall(SimpleAccount.execute, (key, 0, ""));
+        calls[6] = abi.encodeCall(impl.withdrawDepositTo, (payable(key), 1));
+        for (uint256 i = 0; i < calls.length; i++) {
+            _expectRefused(_op(calls[i]), keyPriv, "AA24 signature error");
+        }
+    }
+
+    // ---- the owner is never locked out --------------------------------------
+
+    function test_owner_keeps_control_across_upgrades() public {
+        _connect();
+        address stock = address(FACTORY.accountImplementation());
+
+        _sendAsOwner(_op(_self(abi.encodeCall(impl.upgradeToAndCall, (stock, "")))));
+        assertEq(_implOf(account), stock);
+        _expectRefused(_op(_rawBatch(2)), keyPriv, "AA24 signature error");
+        vm.recordLogs();
+        _sendAsOwner(_op(_write(hex"0a04")));
+        assertEq(_writes(), 1);
+
+        // Back again: the key list was kept in the account's storage.
+        _sendAsOwner(_op(_self(abi.encodeCall(impl.upgradeToAndCall, (address(impl), "")))));
+        assertTrue(TotalReclawAccount(account).isSessionKeyActive(key));
+        _sendAsKey(_op(_rawBatch(2)));
+
+        // And without a bundler: the owner calls the account directly.
+        vm.prank(owner);
+        SimpleAccount(account).upgradeToAndCall(stock, "");
+        assertEq(SimpleAccount(account).owner(), owner);
+    }
+
+    // ---- rules for validation code, and gas ---------------------------------
+
+    /// @dev ERC-7562: validation may only use the account's own storage and no opcode that reads
+    ///      the block or the environment.
+    function test_validation_reads_only_own_storage_and_no_block_data() public {
+        _connect();
+        // A small batch: the trace keeps a copy of memory for every step.
+        PackedUserOperation memory op = _op(_rawBatch(2));
+        bytes32 h = ENTRY_POINT.getUserOpHash(op);
+        op.signature = _sign(keyPriv, h);
+
+        vm.startStateDiffRecording();
+        vm.startDebugTraceRecording();
+        vm.prank(address(ENTRY_POINT));
+        uint256 validationData = TotalReclawAccount(account).validateUserOp(op, h, 0);
+        Vm.DebugStep[] memory steps = vm.stopAndReturnDebugTraceRecording();
+        Vm.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+        assertTrue(validationData != 1, "sanity: accepted");
+
+        uint256 slots;
+        for (uint256 i = 0; i < accesses.length; i++) {
+            for (uint256 j = 0; j < accesses[i].storageAccesses.length; j++) {
+                Vm.StorageAccess memory a = accesses[i].storageAccesses[j];
+                if (a.account == address(this) || a.account == address(vm)) continue;
+                assertEq(a.account, account, "storage of another contract");
+                assertFalse(a.isWrite, "validation writes nothing");
+                slots++;
+            }
+        }
+        assertGt(slots, 0, "sanity: storage reads were recorded");
+
+        // TIMESTAMP and friends: OP-011. SELFBALANCE/BALANCE: OP-080.
+        bytes memory banned = hex"31323a4041424344454748494a5af0f5fefff4";
+        uint64 base = steps[0].depth;
+        uint256 inner;
+        for (uint256 i = 0; i < steps.length; i++) {
+            if (steps[i].depth <= base) continue;
+            inner++;
+            uint8 opcode = steps[i].opcode;
+            // GAS is allowed only right before a call; DELEGATECALL is the proxy itself.
+            if (opcode == 0x5a) {
+                uint8 next = steps[i + 1].opcode;
+                assertTrue(next == 0xf1 || next == 0xf4 || next == 0xfa, "GAS not before a call");
+                continue;
+            }
+            if (opcode == 0xf4) continue;
+            for (uint256 k = 0; k < banned.length; k++) {
+                assertTrue(opcode != uint8(banned[k]), vm.toString(uint256(opcode)));
+            }
+        }
+        assertGt(inner, 100, "sanity: the account's code was traced");
+    }
+
+    /// @dev Bundlers estimate gas with a dummy signature. It must not cost less than a real key
+    ///      signature, or the operation runs out of gas.
+    function test_estimate_with_dummy_signature_covers_a_key_signature() public {
+        _connect();
+        _assertDummyCovers(_write(hex"0a01"), "1 write");
+        _assertDummyCovers(_rawBatch(15), "15 small writes");
+        _assertDummyCovers(_sizedBatch(15, 2048), "15 x 2 KB");
+    }
+
+    // ---- helpers ------------------------------------------------------------
+
+    function _assertDummyCovers(bytes memory callData, string memory label) internal {
+        PackedUserOperation memory op = _op(callData);
+        bytes32 h = ENTRY_POINT.getUserOpHash(op);
+        uint256 dummy = _validationGas(op, h, DUMMY_SIGNATURE);
+        uint256 real = _validationGas(op, h, _sign(keyPriv, h));
+        emit log_named_uint(string.concat(label, ", dummy signature"), dummy);
+        emit log_named_uint(string.concat(label, ", key signature"), real);
+        assertLt(real, dummy + 500, label);
+    }
+
+    function _validationGas(PackedUserOperation memory op, bytes32 h, bytes memory sig)
         internal
-        returns (
-            TotalReclawAccount account,
-            address freshOwner,
-            uint256 freshOwnerPriv,
-            address freshSigner,
-            uint256 freshSignerPriv
-        )
+        returns (uint256 used)
     {
-        _fork();
-
-        (freshOwner, freshOwnerPriv) = makeAddrAndKey("fork-fresh-owner");
-        (freshSigner, freshSignerPriv) = makeAddrAndKey("fork-fresh-signer");
-
-        SimpleAccountFactory factory = SimpleAccountFactory(FACTORY);
-        uint256 salt = uint256(keccak256("totalreclaw.fork-test.v1"));
-        address predicted = factory.getAddress(freshOwner, salt);
-        SimpleAccount fresh = factory.createAccount(freshOwner, salt);
-        require(
-            address(fresh) == predicted, "helper: factory address must match its own prediction"
-        );
-
-        TotalReclawAccount newImpl = new TotalReclawAccount();
-        vm.prank(freshOwner);
-        SimpleAccount(payable(address(fresh))).upgradeToAndCall(address(newImpl), "");
-
-        account = TotalReclawAccount(payable(address(fresh)));
+        op.signature = sig;
+        // Same starting state for both: every slot and address cold.
+        vm.cool(account);
+        vm.prank(address(ENTRY_POINT));
+        uint256 before = gasleft();
+        TotalReclawAccount(account).validateUserOp(op, h, 0);
+        used = before - gasleft();
     }
 
-    /// @dev Signs and validates a lazy-install session-key UserOp so
-    ///      subsequent test bodies can start from "a session key is
-    ///      installed" without re-deriving the grant-construction
-    ///      boilerplate (also what kept the original single-function
-    ///      version under the stack-too-deep ceiling).
-    function _installSessionKey(
-        TotalReclawAccount account,
-        address, /* freshOwner */
-        uint256 freshOwnerPriv,
-        address freshSigner,
-        uint256 freshSignerPriv,
-        uint256 nonce
-    ) internal {
-        bytes4[] memory sels = new bytes4[](2);
-        sels[0] = EXECUTE_SEL;
-        sels[1] = EXECUTE_BATCH_SEL;
-
-        TotalReclawAccount.PermissionGrant memory grant;
-        grant.version = 1;
-        grant.account = address(account);
-        grant.signer = freshSigner;
-        grant.target = DATA_EDGE_STAGING;
-        grant.selectors = sels;
-        grant.valueMax = 0;
-        grant.nonce = nonce;
-        grant.issuedAt = block.timestamp;
-        grant.chainId = block.chainid;
-        grant.verifyingContract = address(account); // P3-3: bound to the account
-        grant.masterSignature = _signWithKey(freshOwnerPriv, account.grantDigest(grant));
-
-        bytes32 installHash = keccak256(abi.encode("fork-install", nonce));
-        bytes memory installSig = abi.encode(grant, _signWithKey(freshSignerPriv, installHash));
-        PackedUserOperation memory installOp = _makePackedOp(
-            address(account), _executeCallData(DATA_EDGE_STAGING, 0, hex"00"), installSig
-        );
-
-        vm.prank(ENTRY_POINT);
-        uint256 vd = account.validateUserOp(installOp, installHash, 0);
-        require(vd == 0, "helper: session-key lazy-install must succeed");
+    function _end() internal view returns (uint48) {
+        return uint48(block.timestamp + 90 days);
     }
 
-    function _signOwnerStyle(uint256 privKey, bytes32 userOpHash)
+    function _connect() internal returns (uint48 end) {
+        FACTORY.createAccount(owner, SALT);
+        end = _end();
+        _sendAsOwner(_op(_connectCall(key, end)));
+        _assertConnected(end);
+    }
+
+    function _assertConnected(uint48 end) internal view {
+        assertEq(_implOf(account), address(impl), "upgraded");
+        assertEq(SimpleAccount(account).owner(), owner, "owner unchanged");
+        ISessionKeys.SessionKey[] memory keys = TotalReclawAccount(account).getSessionKeys();
+        assertEq(keys.length, 1);
+        assertEq(keys[0].key, key);
+        assertEq(keys[0].target, DATA_EDGE);
+        assertEq(keys[0].validUntil, end);
+    }
+
+    function _connectCall(address newKey, uint48 end) internal view returns (bytes memory) {
+        bytes memory add =
+            abi.encodeCall(TotalReclawAccount.addSessionKey, (newKey, DATA_EDGE, end));
+        return _self(abi.encodeCall(impl.upgradeToAndCall, (address(impl), add)));
+    }
+
+    function _self(bytes memory data) internal view returns (bytes memory) {
+        return abi.encodeCall(SimpleAccount.execute, (account, 0, data));
+    }
+
+    function _write(bytes memory payload) internal pure returns (bytes memory) {
+        return abi.encodeCall(SimpleAccount.execute, (DATA_EDGE, 0, payload));
+    }
+
+    /// @dev Raw payloads, no function selector: what the clients send.
+    function _rawBatch(uint256 n) internal pure returns (bytes memory) {
+        return _sizedBatch(n, 34);
+    }
+
+    function _sizedBatch(uint256 n, uint256 size) internal pure returns (bytes memory) {
+        address[] memory targets = new address[](n);
+        uint256[] memory values = new uint256[](n);
+        bytes[] memory datas = new bytes[](n);
+        for (uint256 i = 0; i < n; i++) {
+            targets[i] = DATA_EDGE;
+            datas[i] = new bytes(size);
+            datas[i][0] = 0x0a;
+            datas[i][1] = bytes1(uint8(i));
+        }
+        return abi.encodeCall(SimpleAccount.executeBatch, (targets, values, datas));
+    }
+
+    function _op(bytes memory callData) internal view returns (PackedUserOperation memory op) {
+        op.sender = account;
+        op.nonce = ENTRY_POINT.getNonce(account, 0);
+        op.callData = callData;
+        op.accountGasLimits = bytes32((uint256(1_500_000) << 128) | 1_500_000);
+        op.preVerificationGas = 100_000;
+        op.gasFees = bytes32((uint256(1 gwei) << 128) | 2 gwei);
+    }
+
+    function _send(PackedUserOperation memory op, uint256 priv) internal {
+        bytes32 h = ENTRY_POINT.getUserOpHash(op);
+        if (priv == ownerPriv) {
+            h = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", h));
+        }
+        op.signature = _sign(priv, h);
+        _handle(op);
+    }
+
+    function _handle(PackedUserOperation memory op) internal {
+        PackedUserOperation[] memory ops = new PackedUserOperation[](1);
+        ops[0] = op;
+        address bundler = makeAddr("bundler");
+        vm.prank(bundler, bundler);
+        vm.recordLogs();
+        ENTRY_POINT.handleOps(ops, payable(bundler));
+        _checkSuccess();
+    }
+
+    uint256 internal writesSeen;
+
+    /// @dev `handleOps` does not revert when the account's call fails: read the event.
+    function _checkSuccess() internal {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 done = keccak256(
+            "UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)"
+        );
+        bool found;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter == DATA_EDGE && logs[i].topics[0] == LOG_TOPIC) {
+                assertEq(logs[i].topics[1], bytes32(uint256(uint160(address(account)))));
+                writesSeen++;
+            }
+            if (logs[i].emitter == address(ENTRY_POINT) && logs[i].topics[0] == done) {
+                (, bool success,,) = abi.decode(logs[i].data, (uint256, bool, uint256, uint256));
+                assertTrue(success, "the account's call failed");
+                found = true;
+            }
+        }
+        assertTrue(found, "no UserOperationEvent");
+        vm.recordLogs();
+    }
+
+    /// @dev Writes seen in all operations since the last call of this function.
+    function _writes() internal returns (uint256 n) {
+        n = writesSeen;
+        writesSeen = 0;
+    }
+
+    function _sendAsOwner(PackedUserOperation memory op) internal {
+        _send(op, ownerPriv);
+    }
+
+    function _sendAsKey(PackedUserOperation memory op) internal {
+        _send(op, keyPriv);
+    }
+
+    function _expectRefused(PackedUserOperation memory op, uint256 priv, string memory reason)
         internal
-        pure
-        returns (bytes memory)
     {
-        bytes32 ethSigned =
-            keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", userOpHash));
-        return _signWithKey(privKey, ethSigned);
+        op.signature = _sign(priv, ENTRY_POINT.getUserOpHash(op));
+        PackedUserOperation[] memory ops = new PackedUserOperation[](1);
+        ops[0] = op;
+        address bundler = makeAddr("bundler");
+        vm.prank(bundler, bundler);
+        try ENTRY_POINT.handleOps(ops, payable(bundler)) {
+            fail();
+        } catch (bytes memory err) {
+            // FailedOp(uint256,string) or FailedOpWithRevert(uint256,string,bytes)
+            bytes memory rest = new bytes(err.length - 4);
+            for (uint256 i = 0; i < rest.length; i++) {
+                rest[i] = err[i + 4];
+            }
+            string memory got;
+            if (bytes4(err) == IEntryPoint.FailedOp.selector) {
+                (, got) = abi.decode(rest, (uint256, string));
+            } else {
+                assertEq(bytes4(err), IEntryPoint.FailedOpWithRevert.selector);
+                (, got,) = abi.decode(rest, (uint256, string, bytes));
+            }
+            assertEq(got, reason);
+        }
     }
 
-    function _signWithKey(uint256 privKey, bytes32 digest) internal pure returns (bytes memory) {
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(privKey, digest);
+    function _sign(uint256 priv, bytes32 digest) internal pure returns (bytes memory) {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(priv, digest);
         return abi.encodePacked(r, s, v);
     }
 
-    function _executeCallData(address tgt, uint256 value, bytes memory data)
-        internal
-        pure
-        returns (bytes memory)
-    {
-        return abi.encodePacked(EXECUTE_SEL, abi.encode(tgt, value, data));
-    }
-
-    function _makePackedOp(address sender, bytes memory callData, bytes memory sig)
-        internal
-        pure
-        returns (PackedUserOperation memory op)
-    {
-        op.sender = sender;
-        op.nonce = 0;
-        op.initCode = "";
-        op.callData = callData;
-        op.accountGasLimits = 0;
-        op.preVerificationGas = 0;
-        op.gasFees = 0;
-        op.paymasterAndData = "";
-        op.signature = sig;
+    function _implOf(address a) internal view returns (address) {
+        return address(uint160(uint256(vm.load(a, ERC1967_IMPL_SLOT))));
     }
 }
