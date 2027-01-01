@@ -32,14 +32,8 @@ from tests.oauth_support import refresh_form
 from tests.test_connect import ACCOUNT_A, browser, connect, post_bundle, rows, start
 from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.connect import signer_of
-from totalreclaw_enclave.connections import (
-    CHALLENGE_TTL_S,
-    REPLY_SID,
-    REQUEST_SID,
-    SESSION_TTL_S,
-    owner_text,
-    settings_report_data,
-)
+from totalreclaw_enclave.connections import CHALLENGE_TTL_S, SESSION_TTL_S, owner_text
+from totalreclaw_enclave.connections_page import REPLY_SID, REQUEST_SID, settings_report_data
 from totalreclaw_enclave.operator_cli import Busy, patiently, poster, send
 from totalreclaw_enclave.settings import Settings
 
@@ -220,6 +214,14 @@ def test_a_proof_needs_a_nonce_of_32_bytes(client: TestClient, nonce: str | None
 def test_the_page_gets_the_collateral_without_a_connect_link(client: TestClient) -> None:
     response = client.get("/connections/collateral")
     assert (response.status_code, response.json()) == (200, {"tcb_info": "{}"})
+
+
+def test_the_proof_waits_as_the_connect_page_proof_does(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("totalreclaw_enclave.connect.MAX_QUOTES_WAITING", 0)
+    for response in (proof(client, secrets.token_bytes(32)), client.get("/connections/collateral")):
+        assert (response.status_code, response.json()) == (503, {"error": "busy"})
 
 
 def test_the_token_goes_nowhere_but_in_sealed_messages(client: TestClient) -> None:
