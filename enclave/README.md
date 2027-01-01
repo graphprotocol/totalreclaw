@@ -47,6 +47,8 @@ Tests always run as `ENCLAVE_ENV=dev`; `tests/conftest.py` clears any `ENCLAVE_*
 
 All configuration comes from environment variables, parsed once at boot into a frozen `Settings` (`src/totalreclaw_enclave/settings.py`). Invalid configuration stops the process with exit code 2 and a message that names the variable, never its value.
 
+Outside dev nobody can read the logs on the machine. So a service that cannot start answers `GET /healthz` for 30 seconds with status 503 and one word, then ends and is started again: `settings`, `machine` (it did not say which program it runs), `key service`, `other key` (the stored data was sealed with another key), `storage` or `unknown`. The answer holds nothing else, and every other request gets an empty 503. Error 502 means that the process does not run, or ended before it could say why (for example a wrong bind address).
+
 | Variable | dev | staging / prod |
 |---|---|---|
 | `ENCLAVE_ENV` | required: `dev` | required: `staging` or `prod` (no default, ever) |

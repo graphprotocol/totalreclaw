@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 
 import uvicorn
@@ -13,6 +14,19 @@ from totalreclaw_enclave.machine import MachineError, with_identity
 from totalreclaw_enclave.sealing import RootProviderError, root_provider_for
 from totalreclaw_enclave.service import service_app
 from totalreclaw_enclave.settings import SettingsError, load_settings
+from totalreclaw_enclave.start_failure import Word, say_why
+
+
+def _say(word: Word) -> None:
+    """Only on the machine, where nobody can read the logs."""
+    if os.environ.get("ENCLAVE_ENV", "").strip() not in ("staging", "prod"):
+        return
+    # Not from the settings: they can be what is wrong.
+    port = os.environ.get("ENCLAVE_PORT", "").strip()
+    usable = re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535
+    say_why(
+        word, os.environ.get("ENCLAVE_BIND_HOST", "").strip() or "127.0.0.1", int(port) if usable else 8080
+    )
 
 
 def main() -> int:
@@ -25,18 +39,25 @@ def main() -> int:
     except (SettingsError, MachineError, RootProviderError, AttestorError) as exc:
         # Before logging is configured; the message never contains a value.
         print(f"totalreclaw-enclave: configuration error: {exc}", file=sys.stderr)
+        _say(Word.MACHINE if isinstance(exc, MachineError) else Word.SETTINGS)
         return 2
     configure_logging(settings.log_level)
-    uvicorn.run(
-        service_app(settings, root_provider, attestor),
-        host=settings.bind_host,
-        port=settings.bind_port,
-        log_config=None,  # keep configure_logging's single redacting handler
-        access_log=False,  # raw paths carry capability ids; RequestLogMiddleware logs templates
-        proxy_headers=False,  # no trusted proxy: TLS terminates in the CVM (ENC-13)
-        server_header=False,
-        lifespan="on",
-    )
+    app = service_app(settings, root_provider, attestor)
+    try:
+        uvicorn.run(
+            app,
+            host=settings.bind_host,
+            port=settings.bind_port,
+            log_config=None,  # keep configure_logging's single redacting handler
+            access_log=False,  # raw paths carry capability ids; RequestLogMiddleware logs templates
+            proxy_headers=False,  # no trusted proxy: TLS terminates in the CVM (ENC-13)
+            server_header=False,
+            lifespan="on",
+        )
+    except SystemExit:
+        if app.state.start_failure is not None:
+            _say(app.state.start_failure)
+        raise
     return 0
 
 
