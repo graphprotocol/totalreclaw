@@ -105,6 +105,10 @@ export interface VaultItem {
   type: MemoryTypeV1 | string;
   pinned: boolean;
   createdAt: Date;
+  /** The claim as stored, before the screen replaces an unknown source or scope. */
+  asStored?: MemoryClaimV1;
+  /** The whole stored object of a row that is not in the current format. */
+  stored?: Record<string, unknown>;
   /** Original hex-encoded encrypted blob from the server (for re-store) */
   rawBlob: string;
   /** Blind indices from the server (reused when re-storing) */

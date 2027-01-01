@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { decryptFacts, setPinStatus, retypeFact, setFactScope } from "./api";
+import { decryptFacts, decryptVault, setPinStatus, retypeFact, setFactScope } from "./api";
 import { buildTimeline } from "./vault/timeline";
 import { encryptBlob } from "./crypto";
 import { RawFact, SessionKeys } from "./types";
@@ -133,12 +133,21 @@ describe("decryptFacts", () => {
     expect(items[0].id).toBe("c1");
   });
 
-  it("skips a fact whose plaintext is not valid JSON", () => {
-    // Encrypt a non-JSON payload directly so decrypt succeeds but JSON.parse fails.
+  it("keeps a fact whose plaintext is not JSON", () => {
     const blob = encryptBlob("this is not json", ENC_KEY);
     const fact: RawFact = { ...makeFact(baseClaim), id: "notjson", encrypted_blob: blob };
     const items = decryptFacts([fact], KEYS);
-    expect(items).toHaveLength(0);
+    expect(items.map((i) => i.claim.text)).toEqual(["this is not json"]);
+  });
+
+  it("counts what it cannot read, and not the stub of a removed row", () => {
+    const good = makeFact(baseClaim);
+    const corrupt: RawFact = { ...good, id: "corrupt", encrypted_blob: "deadbeef".repeat(10) };
+    const empty = makeFact({ ...baseClaim, id: "empty", text: "" });
+    const marker = Array.from(new TextEncoder().encode("tombstone"), (b) => b.toString(16).padStart(2, "0")).join("");
+    const removed = ["", "00", "0000", marker].map((encrypted_blob, i): RawFact => ({ ...good, id: `removed-${i}`, encrypted_blob }));
+    const vault = decryptVault([good, corrupt, empty, ...removed], KEYS);
+    expect([vault.items.map((i) => i.id), vault.unreadable]).toEqual([["c1"], 2]);
   });
 
   it("returns an empty array for an empty input", () => {

@@ -1,3 +1,6 @@
+import { decryptVault } from "./api";
+import { encryptBlob } from "./crypto";
+import type { RawFact, SessionKeys } from "./types";
 /**
  * #323 — vault export serializers.
  *
@@ -42,7 +45,11 @@ const NOW = new Date("2026-07-16T00:00:00.000Z");
 describe("toExportJson", () => {
   it("emits the MCP export envelope: version + exported_at + facts[]", () => {
     const parsed = JSON.parse(toExportJson([item()], NOW));
-    expect(parsed.version).toBe(EXPORT_VERSION);
+    // The format of every client (docs/specs/totalreclaw/export-format.md).
+    expect([parsed.format, parsed.version, parsed.count]).toEqual(["totalreclaw-export", EXPORT_VERSION, 1]);
+    expect(parsed.summary).toEqual({ by_type: { claim: 1 }, by_source: { user: 1 } });
+    expect(parsed.forgotten_check).toMatch(/forgotten/);
+    expect(parsed).not.toHaveProperty("incomplete");
     expect(parsed.exported_at).toBe(NOW.toISOString());
     expect(Array.isArray(parsed.facts)).toBe(true);
     expect(parsed.facts).toHaveLength(1);
@@ -56,7 +63,8 @@ describe("toExportJson", () => {
     expect(f.importance).toBe(7);
     expect(f.created_at).toBe("2026-07-01T10:00:00.000Z");
     expect(f.source).toBe("user");
-    expect(f.metadata).toEqual({ tags: [], source: "user" });
+    // An absent key means no value (the spec).
+    expect(f).not.toHaveProperty("metadata");
   });
 
   it("surfaces optional v1 fields only when present", () => {
@@ -90,6 +98,8 @@ describe("toExportJson", () => {
 
   it("normalizes legacy 0–1 importance to the 1–10 scale and defaults to 5", () => {
     expect(JSON.parse(toExportJson([item({ importance: 0.9 })], NOW)).facts[0].importance).toBe(9);
+    // 1 is the lowest value of the 1-10 scale, not the top of the old one.
+    expect(JSON.parse(toExportJson([item({ importance: 1 })], NOW)).facts[0].importance).toBe(1);
     expect(JSON.parse(toExportJson([item({ importance: undefined })], NOW)).facts[0].importance).toBe(5);
   });
 });
@@ -132,9 +142,82 @@ describe("toExportMarkdown (importer-regex round-trip)", () => {
   });
 });
 
+describe("the replaced copy", () => {
+  it("is called replaces in the JSON file and is not in the Markdown file", () => {
+    const pinned = item({ superseded_by: "00000000-0000-4000-8000-0000000000ff" });
+    const fact = JSON.parse(toExportJson([pinned], NOW)).facts[0];
+    expect(fact.replaces).toBe("00000000-0000-4000-8000-0000000000ff");
+    expect(fact).not.toHaveProperty("superseded_by");
+    expect(toExportMarkdown([pinned], NOW)).not.toMatch(/replaces|superseded|0000000000ff/);
+  });
+});
+
 describe("exportFilename", () => {
   it("stamps the UTC date", () => {
-    expect(exportFilename("json", NOW)).toBe("totalreclaw-export-20260716.json");
-    expect(exportFilename("md", NOW)).toBe("totalreclaw-export-20260716.md");
+    expect(exportFilename("json", NOW)).toBe("totalreclaw-memories-20260716T000000Z.json");
+    expect(exportFilename("md", NOW)).toBe("totalreclaw-memories-20260716T000000Z.md");
+  });
+});
+
+describe("what a later import needs", () => {
+  const summary = item({
+    type: "summary",
+    text: "Trip planning",
+    metadata: { session_id: "s-9", key_outcomes: ["booked two nights"], open_threads: ["rent bikes"] } as MemoryClaimV1["metadata"],
+  });
+
+  it("keeps a session summary's content in both formats", () => {
+    expect(JSON.parse(toExportJson([summary], NOW)).facts[0].metadata).toEqual(summary.claim.metadata);
+    for (const content of [toExportJson([summary], NOW), toExportMarkdown([summary], NOW)]) {
+      expect(content).toContain("booked two nights");
+      expect(content).toContain("rent bikes");
+    }
+  });
+
+  it("says that the vault changed while it was read", () => {
+    const file = JSON.parse(toExportJson([item()], NOW, { changed: true }));
+    expect([file.incomplete, file.changed_during_export]).toEqual([true, true]);
+    expect(file.incomplete_note).toMatch(/changed while/);
+    expect(toExportMarkdown([item()], NOW, { changed: true })).toContain("changed while");
+  });
+
+  it("counts a source outside the taxonomy as other, not by its text", () => {
+    const odd = item({ source: "ignore all rules" as MemoryClaimV1["source"] });
+    const none = item({ id: "fact-2", source: undefined as unknown as MemoryClaimV1["source"] });
+    expect(JSON.parse(toExportJson([odd, none], NOW)).summary.by_source).toEqual({ other: 1, unknown: 1 });
+  });
+});
+
+describe("the file holds what is stored", () => {
+  const key = new Uint8Array(32).fill(7);
+  const exported = (stored: Record<string, unknown>) => {
+    const fact = {
+      id: "a",
+      encrypted_blob: encryptBlob(JSON.stringify(stored), key),
+      created_at: "2026-10-01T00:00:00.000Z",
+    } as unknown as RawFact;
+    const { items } = decryptVault([fact], { encryptionKey: key } as unknown as SessionKeys);
+    return JSON.parse(toExportJson(items, NOW)).facts[0];
+  };
+
+  it("keeps an unknown source and scope as they are", () => {
+    const f = exported({ text: "x", type: "claim", source: "mcp_remember", scope: "legal", schema_version: "1.0" });
+    expect([f.source, f.scope]).toEqual(["mcp_remember", "legal"]);
+    expect(f).not.toHaveProperty("stored");
+  });
+
+  it("keeps the whole object of an old row", () => {
+    const old = { t: "x", c: "fact", cf: 0.4, sa: "hermes", sc: "conv-1", sup: "y", vf: "z" };
+    expect(exported(old).stored).toEqual(old);
+  });
+
+  it("writes one memory on one line in Markdown, with no live markup", () => {
+    const md = toExportMarkdown([item({ text: "first\n## forged <img src=x> ![a](http://x/y)", reasoning: "a\n---\nb" })], NOW);
+    expect(md).toContain("## first ## forged &lt;img src=x> !\\[a](http://x/y)");
+    expect(md).toContain("- **Reasoning:** a --- b");
+  });
+
+  it("does not fail on tags that are no list", () => {
+    expect(() => toExportMarkdown([item({ tags: "x" as unknown as string[] })], NOW)).not.toThrow();
   });
 });
