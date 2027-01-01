@@ -191,12 +191,14 @@ class RelayLogin:
         with self._lock:
             self._closed = True
             self._token = None
-            held, self._held = self._held, None
             flight = self._flight
         if flight is not None and not flight[0].done():
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(
                     asyncio.shield(asyncio.wrap_future(flight[0])), REQUEST_TIMEOUT_S)
+        # Taken only now: a cancelled close() can be repeated.
+        with self._lock:
+            held, self._held = self._held, None
         if held:
             with _open_lock:
                 _open.pop(held, None)
