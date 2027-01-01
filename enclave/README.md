@@ -56,14 +56,16 @@ All configuration comes from environment variables, parsed once at boot into a f
 | `ENCLAVE_LOG_LEVEL` | default `INFO` | `DEBUG` refused in prod |
 | `ENCLAVE_ALLOW_OWNER_EOA` | `0` or `1` | `1` allowed in staging only; refused in prod and on the production derivation root |
 | `ENCLAVE_DERIVATION_ROOT` | optional; must equal `totalreclaw-enclave-v1/dev` | optional; must equal the environment's root |
-| `ENCLAVE_RELAY_URL` | optional override (a local fake relay); the production relay is refused | not overridable |
+| `ENCLAVE_RELAY_URL` | optional override: a fake relay on this machine (loopback); any other address is refused | not overridable |
 | `ENCLAVE_NEAR_CONTRACT` | must be unset | required; `.testnet` account in staging, `.near` in prod |
 | `ENCLAVE_MEASUREMENT_ID` | default `dev` | required |
 | `ENCLAVE_COMPOSE_HASH` / `ENCLAVE_OS_IMAGE_HASH` | default 64 zeros | required; 64 hex chars |
 | `ENCLAVE_INFERENCE_POLICY_VERSION` | default `dev` | required |
 | `ENCLAVE_TRANSPARENCY_URL` | default `https://totalreclaw.xyz/enclave` | same default |
 
-Relay and DataEdge are fixed per environment: dev and staging use the staging relay (`https://api-staging.totalreclaw.xyz`) and the staging DataEdge (`0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6`); only prod uses the production ones.
+Relay and DataEdge are fixed per environment: dev and staging use the staging relay (`https://api-staging.totalreclaw.xyz`) and the staging DataEdge (`0xd3Dce61eDBCFc76c781a617BEd722bBDC23a57C6`); only prod uses the production ones. The process does not start, and no `Settings` object can be made, with a relay, DataEdge, chain or derivation root of another environment.
+
+The process also refuses to start while any `TOTALRECLAW_*` variable is set. Those settings belong to a personal install of the client; this service passes each setting to the client itself.
 
 ## Invariants every change must keep
 

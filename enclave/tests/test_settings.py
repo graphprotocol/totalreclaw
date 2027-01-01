@@ -24,6 +24,8 @@ from totalreclaw_enclave.settings import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+RETIRED_STAGING_DATA_EDGE = "0xe7a4d2677b686e13775ba9092631089e35f0bb91"
+
 STAGING_REQUIRED = (
     "ENCLAVE_PUBLIC_URL",
     "ENCLAVE_DB_PATH",
@@ -79,6 +81,113 @@ def test_data_edges_match_the_deployment_record() -> None:
     prod = [edge for name, edge in live.items() if not name.startswith("staging")]
     assert staging == [STAGING_DATA_EDGE]
     assert prod == [PROD_DATA_EDGE]
+
+
+def _settings(tmp_path: Path, env: str) -> Settings:
+    if env == "dev":
+        return load_settings({"ENCLAVE_ENV": "dev"})
+    return load_settings(prod_env(tmp_path) if env == "prod" else staging_env(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("env", "change"),
+    [
+        ("prod", {"data_edge": STAGING_DATA_EDGE}),
+        ("prod", {"data_edge": RETIRED_STAGING_DATA_EDGE}),
+        ("prod", {"data_edge": ""}),
+        ("prod", {"relay_url": STAGING_RELAY_URL}),
+        ("prod", {"relay_url": "http://127.0.0.1:9999"}),
+        ("prod", {"relay_url": "https://api.totalreclaw.xyz.example"}),
+        ("prod", {"relay_url": "http://api.totalreclaw.xyz"}),
+        ("prod", {"derivation_root": "totalreclaw-enclave-v1/staging"}),
+        ("prod", {"chain_id": 84532}),
+        ("staging", {"data_edge": PROD_DATA_EDGE}),
+        ("staging", {"data_edge": RETIRED_STAGING_DATA_EDGE}),
+        ("staging", {"relay_url": PROD_RELAY_URL}),
+        ("staging", {"relay_url": "http://127.0.0.1:9999"}),
+        ("staging", {"derivation_root": PROD_DERIVATION_ROOT}),
+        ("dev", {"data_edge": PROD_DATA_EDGE}),
+        ("dev", {"relay_url": PROD_RELAY_URL}),
+        ("dev", {"derivation_root": PROD_DERIVATION_ROOT}),
+        ("prod", {"near_contract": "enclave-staging.totalreclaw.testnet"}),
+        ("prod", {"near_contract": None}),
+        ("staging", {"near_contract": "enclave.totalreclaw.near"}),
+        ("dev", {"near_contract": "enclave.totalreclaw.near"}),
+    ],
+)
+def test_no_settings_mix_two_environments(tmp_path: Path, env: str, change: dict[str, object]) -> None:
+    # Also after boot: every construction runs the check.
+    with pytest.raises(SettingsError):
+        dataclasses.replace(_settings(tmp_path, env), **change)
+
+
+@pytest.mark.parametrize(
+    ("start", "env"),
+    [("dev", "prod"), ("staging", "prod"), ("prod", "staging"), ("prod", "dev"), ("dev", "staging")],
+)
+def test_settings_of_one_environment_cannot_be_relabelled(tmp_path: Path, start: str, env: str) -> None:
+    with pytest.raises(SettingsError):
+        dataclasses.replace(_settings(tmp_path, start), env=env)
+
+
+@pytest.mark.parametrize(
+    ("constant", "value", "message"),
+    [
+        ("PROD_DATA_EDGE", STAGING_DATA_EDGE, "staging DataEdge"),
+        ("PROD_DATA_EDGE", "0x" + STAGING_DATA_EDGE[2:].upper(), "staging DataEdge"),
+        ("PROD_RELAY_URL", STAGING_RELAY_URL, "staging relay"),
+    ],
+)
+def test_a_wrong_constant_stops_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, constant: str, value: str, message: str
+) -> None:
+    monkeypatch.setattr(f"totalreclaw_enclave.settings.{constant}", value)
+    with pytest.raises(SettingsError, match=message):
+        load_settings(prod_env(tmp_path))
+
+
+@pytest.mark.parametrize("name", ["ENCLAVE_RELAY_URL", "ENCLAVE_PUBLIC_URL", "ENCLAVE_TRANSPARENCY_URL"])
+@pytest.mark.parametrize("value", ["https://u:SENTINEL@x\uff0f.example", "https://[SENTINEL"])
+def test_an_address_that_cannot_be_parsed_is_not_repeated(name: str, value: str) -> None:
+    with pytest.raises(SettingsError, match=name) as info:
+        load_settings({"ENCLAVE_ENV": "dev", name: value})
+    assert "SENTINEL" not in str(info.value) and info.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    "value", ["https://API-Staging.TotalReclaw.xyz", "https://api-staging.totalreclaw.xyz:443/"]
+)
+def test_other_spellings_of_the_staging_relay_are_accepted(value: str) -> None:
+    assert load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_RELAY_URL": value}).relay_url == STAGING_RELAY_URL
+
+
+def test_a_value_inside_a_variable_name_is_not_repeated() -> None:
+    with pytest.raises(SettingsError, match=r"^a TOTALRECLAW_\* variable must be unset") as info:
+        load_settings({"ENCLAVE_ENV": "dev", "TOTALRECLAW_RECOVERY_PHRASE sentinel words": ""})
+    assert "sentinel" not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "TOTALRECLAW_RECOVERY_PHRASE",
+        "TOTALRECLAW_DATA_EDGE_ADDRESS",
+        "TOTALRECLAW_SERVER_URL",
+        "TOTALRECLAW_SESSION_ID",
+        "TOTALRECLAW_TEST",
+        "TOTALRECLAW_STATE_DIR",
+        "TOTALRECLAW_A_FUTURE_NAME",
+    ],
+)
+@pytest.mark.parametrize("env", ["dev", "staging", "prod"])
+def test_client_settings_in_the_environment_stop_the_start(tmp_path: Path, env: str, name: str) -> None:
+    # They configure the one account of a personal install. This service serves many.
+    environ = {"dev": {"ENCLAVE_ENV": "dev"}, "staging": staging_env(tmp_path), "prod": prod_env(tmp_path)}[
+        env
+    ]
+    with pytest.raises(SettingsError, match=name) as info:
+        load_settings({**environ, name: "SENTINELVALUE"})
+    assert "SENTINELVALUE" not in str(info.value)
 
 
 @pytest.mark.parametrize("env", ["dev", "staging"])
@@ -171,6 +280,7 @@ def test_prod_root_override_cannot_enable_owner_eoa(tmp_path: Path, root: str, e
 def test_load_settings_reads_os_environ_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in prod_env(tmp_path, ENCLAVE_ALLOW_OWNER_EOA="1").items():
         monkeypatch.setenv(name, value)
+    monkeypatch.delenv("TOTALRECLAW_SERVER_URL")  # set by conftest.py for the client
     with pytest.raises(SettingsError, match="refused when ENCLAVE_ENV=prod"):
         load_settings()
     monkeypatch.setenv("ENCLAVE_ALLOW_OWNER_EOA", "0")
@@ -206,9 +316,35 @@ def test_relay_override_only_in_dev(tmp_path: Path) -> None:
         load_settings(staging_env(tmp_path, ENCLAVE_RELAY_URL="http://127.0.0.1:9999"))
 
 
-@pytest.mark.parametrize("url", [PROD_RELAY_URL, PROD_RELAY_URL + "/", "https://api.totalreclaw.xyz/v1"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        PROD_RELAY_URL,
+        PROD_RELAY_URL + "/",
+        "https://api.totalreclaw.xyz/v1",
+        "https://API.TotalReclaw.xyz",
+        "https://api.totalreclaw.xyz:443",
+        "https://api.totalreclaw.xyz.",
+        "https://someone@api.totalreclaw.xyz",
+    ],
+)
 def test_dev_refuses_the_production_relay(url: str) -> None:
-    with pytest.raises(SettingsError, match="production relay is refused"):
+    with pytest.raises(SettingsError, match="production relay is refused|ENCLAVE_RELAY_URL must"):
+        load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_RELAY_URL": url})
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://relay.example",
+        "http://127.0.0.1.example",
+        "http://127.0.0.1:9/v1",
+        "ftp://127.0.0.1",
+        "127.0.0.1",
+    ],
+)
+def test_a_dev_relay_is_staging_or_on_this_machine(url: str) -> None:
+    with pytest.raises(SettingsError, match="ENCLAVE_RELAY_URL"):
         load_settings({"ENCLAVE_ENV": "dev", "ENCLAVE_RELAY_URL": url})
 
 
@@ -331,3 +467,55 @@ def test_env_value_is_exact_lowercase(value: str) -> None:
 
 def test_surrounding_whitespace_is_ignored() -> None:
     assert load_settings({"ENCLAVE_ENV": " dev \n"}).env == "dev"
+
+
+@pytest.mark.parametrize("env", ["staging", "prod"])
+@pytest.mark.parametrize(
+    ("name", "field", "value"),
+    [
+        ("ENCLAVE_MEASUREMENT_ID", "measurement_id", "dev"),
+        ("ENCLAVE_COMPOSE_HASH", "compose_hash", "0" * 64),
+        ("ENCLAVE_OS_IMAGE_HASH", "os_image_hash", "0" * 64),
+        ("ENCLAVE_INFERENCE_POLICY_VERSION", "inference_policy_version", "dev"),
+    ],
+)
+def test_development_values_are_refused_outside_dev(
+    tmp_path: Path, env: str, name: str, field: str, value: str
+) -> None:
+    environ = staging_env(tmp_path) if env == "staging" else prod_env(tmp_path)
+    with pytest.raises(SettingsError, match=f"{name} holds the development value"):
+        load_settings({**environ, name: value})
+    with pytest.raises(SettingsError, match=f"{name} holds the development value"):
+        dataclasses.replace(load_settings(environ), **{field: value})
+
+
+def test_debug_logs_are_refused_in_prod_at_every_construction(tmp_path: Path) -> None:
+    with pytest.raises(SettingsError, match="DEBUG is refused"):
+        dataclasses.replace(load_settings(prod_env(tmp_path)), log_level="DEBUG")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://localhost",
+        "https://127.0.0.1",
+        "https://[::1]",
+        "https://10.0.0.7:8443",
+        "https://a..b",
+        "https://enclave",
+        "https://api.totalreclaw.xyz",
+        "https://api-staging.totalreclaw.xyz",
+    ],
+)
+@pytest.mark.parametrize("env", ["staging", "prod"])
+def test_the_public_address_must_be_a_public_name(tmp_path: Path, env: str, url: str) -> None:
+    environ = staging_env(tmp_path) if env == "staging" else prod_env(tmp_path)
+    with pytest.raises(SettingsError, match="ENCLAVE_PUBLIC_URL must be the public name"):
+        load_settings({**environ, "ENCLAVE_PUBLIC_URL": url})
+
+
+def test_the_default_port_is_dropped(tmp_path: Path) -> None:
+    settings = load_settings(staging_env(tmp_path, ENCLAVE_PUBLIC_URL="https://enclave.example:443/"))
+    assert settings.public_url == "https://enclave.example"
+    with pytest.raises(SettingsError, match="plain https origin"):
+        dataclasses.replace(settings, public_url="https://enclave.example:443")
