@@ -1070,6 +1070,11 @@ async def import_own_export(
 
 
 async def _import(client, args, conversation_id, exports_dir, chat, still_paired, held) -> dict:
+    if pii.refuses_questions():
+        return _refuse(
+            "no_confirmations",
+            "Nothing was imported: this service cannot ask you to confirm it.",
+        )
     content = _read_content(args, exports_dir)
     if not isinstance(content, str):
         return content

@@ -10,10 +10,13 @@ import { assessPasskeySupport } from "../auth/prf-support";
 import { endSession, signIn, signLogin, type SignInResult } from "../auth/signIn";
 import { runWithMasterKey } from "../auth/master";
 import { unwrapKey } from "../auth/wrap";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { keccak_256 } from "@noble/hashes/sha3";
 import { b64urlDecode } from "../base64url";
 import { deriveEoaPrivateKey, deriveSessionKeys } from "../crypto";
 import { PageError } from "../pageError";
 import { loadVaultRecord, refreshVaultRecordTtl, type VaultRecord } from "../vault/idb";
+import { loadCore } from "../wasm";
 import { bundleFromKeys, bundleFromPhrase } from "./bundle";
 import { toHex } from "./bytes";
 import { mayReceiveOwnerKey } from "./config";
@@ -53,6 +56,7 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
     return key;
   };
   let authKey: Uint8Array | undefined;
+  let smartAccount = "";
   let done = false;
   try {
     let bundle: Uint8Array;
@@ -62,17 +66,19 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
       const lshSeed = open(record.wrapped_lsh_seed!);
       const auth = unwrapKey(record.wrapped_auth_key, prfSecret);
       authKey = auth;
-      bundle = await runWithMasterKey(record.wrapped_master_key, prfSecret, (ownerKey) =>
-        bundleFromKeys({
+      bundle = await runWithMasterKey(record.wrapped_master_key, prfSecret, async (ownerKey) => {
+        // The record's own account field is not used: the key says which it is.
+        smartAccount = await accountOf(ownerOf(ownerKey));
+        return bundleFromKeys({
           encryptionKey,
           dedupKey,
           authKey: auth,
           lshSeed,
           ownerKey,
-          smartAccount: record.smart_account,
+          smartAccount,
           chainId: record.chain_id,
-        }),
-      );
+        });
+      });
     } catch (e) {
       console.error("TotalReclaw: the saved vault did not open:", String(e).slice(0, 200));
       throw new PageError(CANNOT_UNLOCK);
@@ -80,11 +86,44 @@ export async function fromSavedVault(record: VaultRecord): Promise<Handover> {
     // A used vault does not age out. Best effort.
     await refreshVaultRecordTtl(record).catch(() => {});
     done = true;
-    return { bundle, authKey: authKey!, smartAccount: record.smart_account };
+    return { bundle, authKey: authKey!, smartAccount };
   } finally {
     prfSecret.fill(0);
     for (const key of opened) key.fill(0);
     if (!done) authKey?.fill(0);
+  }
+}
+
+/**
+ * The account of an owner address, computed here (core, the factory's CREATE2
+ * rule). The list of accounts must not rest on anybody's answer.
+ */
+const accountOf = async (owner: string): Promise<string> => (await loadCore()).smartAccountAddress(owner).toLowerCase();
+
+const ownerOf = (ownerKey: Uint8Array): string =>
+  `0x${toHex(keccak_256(secp256k1.getPublicKey(ownerKey, false).slice(1)).slice(-20))}`;
+
+/** The keys of a phrase, with the account computed here. */
+async function keysOf(phrase: string, chainId: number) {
+  const keys = await deriveSessionKeys(phrase, getServerUrl(), chainId);
+  return { ...keys, walletAddress: await accountOf(keys.eoaAddress) };
+}
+
+function wipe(keys: Awaited<ReturnType<typeof deriveSessionKeys>>): void {
+  keys.authKey.fill(0);
+  keys.encryptionKey.fill(0);
+  keys.tagKeys?.lshSeed.fill(0);
+  keys.tagKeys?.dedupKey.fill(0);
+}
+
+/** For a phrase this page has just made: its vault is empty, so nothing is counted. */
+export async function fromNewPhrase(phrase: string, chainId: number): Promise<Handover> {
+  const keys = await keysOf(phrase, chainId);
+  try {
+    const bundle = await bundleFromPhrase(phrase, keys.walletAddress, chainId);
+    return { bundle, authKey: keys.authKey.slice(), smartAccount: keys.walletAddress };
+  } finally {
+    wipe(keys);
   }
 }
 
@@ -99,7 +138,7 @@ export interface FromPhrase extends Handover {
  */
 export async function fromPhrase(phrase: string, chainId: number): Promise<FromPhrase> {
   const serverUrl = getServerUrl();
-  const keys = await deriveSessionKeys(phrase, serverUrl, chainId);
+  const keys = await keysOf(phrase, chainId);
   let ownerKey: Uint8Array | undefined;
   let signedIn: SignInResult | undefined;
   try {
@@ -125,10 +164,7 @@ export async function fromPhrase(phrase: string, chainId: number): Promise<FromP
   } finally {
     if (signedIn?.kind === "session") endSession(serverUrl, signedIn.token);
     ownerKey?.fill(0);
-    keys.authKey.fill(0);
-    keys.encryptionKey.fill(0);
-    keys.tagKeys?.lshSeed.fill(0);
-    keys.tagKeys?.dedupKey.fill(0);
+    wipe(keys);
   }
 }
 
@@ -146,7 +182,7 @@ export function drop(handover: Handover): void {
 export async function hand(
   enclave: VerifiedEnclave,
   handover: Handover,
-  ownerKeyAccounts: readonly string[],
+  ownerKeyAccounts: readonly string[] | null,
 ): Promise<SendOutcome> {
   if (!mayReceiveOwnerKey(ownerKeyAccounts, handover.smartAccount)) {
     drop(handover);

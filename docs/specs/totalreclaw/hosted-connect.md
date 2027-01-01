@@ -1,7 +1,7 @@
 # The connect page of the hosted version
 
 `/connect` in the web app (`app/`) connects an assistant to a vault through our
-server. **It is in staging builds only.** A production build does not contain it
+server, and Settings disconnects it. **Both are in staging builds only.** A production build does not contain them
 (`app/src/connectBuild.test.ts` reads the built files).
 
 The hosted version is not end-to-end encrypted like the other TotalReclaw
@@ -33,11 +33,16 @@ The page reads the fragment once and removes it from the address bar.
 | `os_image_hash` | 32 bytes, hex |
 | `eph_pub` | one-time X25519 public key, base64url, 32 bytes |
 | `nonce` | base64url, 32 bytes |
+| `assistant` | which assistant connects: `grok` or `muse` |
+
+The page shows names from its own list only, and refuses an id that is not on it.
 
 404 or 410: there is no such session.
 
 The quote's 64-byte `report_data` is
-`SHA-256("tr-connect-v1" ‖ cs ‖ eph_pub) ‖ nonce`.
+`SHA-256("tr-connect-v2" ‖ cs ‖ eph_pub ‖ assistant) ‖ nonce`, where `cs`
+and `assistant` are their ASCII bytes. The server takes the assistant from the
+session, never from the request.
 
 The page sends nothing unless all of this holds:
 
@@ -48,7 +53,8 @@ The page sends nothing unless all of this holds:
 3. The event log replays to RTMR3; every RTMR3 event is a dstack runtime
    event and `system-ready` is among them; `compose_hash` is the measured one.
 4. The measured `storage-encrypted` event is `1`.
-5. MRTD, RTMR0 to 2, compose hash, OS image hash and key provider equal one
+5. MRTD, RTMR0 to 2, compose hash, OS image hash, app id and the key
+   provider's name and id equal one
    entry of the approved list in the app. **The list is empty until a staging
    server exists**, so today the page refuses every server.
 
@@ -71,8 +77,10 @@ keys, the account and, on staging with test vaults only, the owner key
 (`signing.kind = "owner-eoa"`). Never the phrase or its seed.
 
 The owner key goes out only for an account on the list in the staging build
-(`ownerKeyAccounts` in `config.ts`, empty today). For any other account the page
-says it is a test page and sends nothing.
+(`ownerKeyAccounts` in `config.ts`, empty today). The page computes the account
+from the key. For any other account it says it is a test page and sends
+nothing. While a list is in force the page offers no new vault, because a new
+account is never on it.
 
 | Answer | Meaning |
 |---|---|
@@ -93,6 +101,10 @@ The browser goes to
 
 - CORS for the app's origin on the three `/connect/` routes.
 - The `report_data` value above in each session's quote.
+- A compose file with a `key_provider_id`, and no setting from outside the
+  compose file that decides where memories go.
+- The bundle is checked with core (`parse_bundle_v1`): `signing.address` is not
+  trusted as sent.
 - The last step (`/oauth/authorize/continue`) works only in the browser that
   started the sign-in.
 - A session that never reaches the last step has its keys deleted.
@@ -102,5 +114,48 @@ The browser goes to
 - A vault saved on this device: one passkey step.
 - A typed recovery phrase. It is not saved. If its vault has no memories, or is
   not the vault saved on this device, the page asks before it goes on.
+- A new one, without a saved vault and only when no list of accounts is in
+  force: the page shows a new recovery phrase, asks for some of its words back,
+  saves the vault with a passkey where the browser can, and connects.
 
-Not built yet: creating a vault on this page, and disconnecting.
+## Connected assistants
+
+Settings lists the connections of a vault and ends them. The server knows a
+vault's connections by its owner address: `signing.address` in the bundle,
+while the bundle carries the owner key. With a session key that field is the
+session key's address, and the server needs the owner's address another way.
+
+Known limit: Settings does not check the server's proof before it talks to it,
+so what it shows is the server's word. The owner key stays in the browser. To
+be closed before invited users.
+All routes are under `https://<host>`, with CORS for the app's origin including
+the `Authorization` header and `DELETE`.
+
+| Request | Answer |
+|---|---|
+| `POST /connections/challenge` `{}` | 200 `{"v":1,"nonce":"<base64url, 22 to 64 characters, one use, 5 minutes>"}` |
+| `POST /connections/session` `{"v":1,"owner":"0x…","nonce":"…","signature":"0x…"}` | 200 `{"v":1,"token":"<base64url>","expires_in":300}`, else 401 |
+| `GET /connections` with `Authorization: Bearer <token>` | 200 `{"connections":[{"id":"…","assistant":"grok","connected_at":<unix seconds>}]}`, else 401 |
+| `DELETE /connections/<id>` with the same header | 204; 404 if it is gone; else 401 |
+
+`id` is 1 to 64 characters of base64url, `token` 22 to 64. Each `id` is listed
+once; `connected_at` is in seconds. A delete that worked answers 204, no other
+2xx. The signature is `0x` + r, s, v of the
+EIP-191 `personal_sign` of exactly these four lines, with `owner` in lowercase
+and `server` the server's host name:
+
+    totalreclaw-connections-v1
+    server: <host>
+    owner: <owner address>
+    nonce: <nonce>
+
+Vector: `tests/parity/fixtures/connections-signature-v1.json`.
+
+The server must:
+
+- check the recovered address against `owner`, and use each nonce once;
+- show and end only the connections of that owner, and answer an owner without
+  any with an empty list;
+- end every token of a connection that is ended, and delete the vault's stored
+  keys when its last connection ends, also when that happens by age (90 days at
+  most).

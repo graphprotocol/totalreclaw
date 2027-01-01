@@ -21,7 +21,7 @@ from tests.fakes.fake_erc4337 import VirtualClock, World
 from totalreclaw import client as client_mod
 from totalreclaw import embedding, relay_login, tuning_loop, userop
 from totalreclaw.bundle import derive_bundle_from_mnemonic
-from totalreclaw.client import BundleDataEdgeUnresolvedError, TotalReclaw, WrongDataEdgeError
+from totalreclaw.client import BatchStoreError, BundleDataEdgeUnresolvedError, TotalReclaw
 from totalreclaw.relay import reset_refusals
 
 pytestmark = pytest.mark.sign_in
@@ -47,7 +47,7 @@ class Relay:
         self.tokens = 0
         self.challenge: tuple[int, dict] = (200, CHALLENGE)
         self.billing_status = 200
-        self.billing: dict = {"chain_id": 100, "data_edge_address": EDGE}
+        self.billing: object = {"tier": "free", "chain_id": 100, "data_edge_address": EDGE}
         self.reads_refused = False
         self.login_gate: asyncio.Event | None = None
 
@@ -63,7 +63,7 @@ class Relay:
             return httpx.Response(200, json={
                 "access_token": f"tra_stg_{self.tokens}", "expires_in": 86400})
         if path == "/v1/billing/status":
-            return httpx.Response(self.billing_status, json={"tier": "free", **self.billing})
+            return httpx.Response(self.billing_status, json=self.billing)
         if self.reads_refused and path == "/v1/subgraph":
             return httpx.Response(403, json={"error_code": "read_quota_exceeded"})
         return httpx.Response(200, json={"data": {"facts": []}, "user_id": "u"})
@@ -100,12 +100,13 @@ def _bundle(phrase: str = PHRASE_A):
     return derive_bundle_from_mnemonic(phrase, 100, "test", "0x" + "11" * 20)
 
 
-def _client(
-    relay: Relay, state_dir: Path, phrase: str = PHRASE_A, data_edge: str | None = None,
-    strict: bool = True,
-) -> TotalReclaw:
-    client = TotalReclaw.from_bundle(
-        _bundle(phrase), server_url=RELAY, strict=strict, state_dir=state_dir, data_edge=data_edge)
+def _strict(bundle=None, **over) -> TotalReclaw:
+    kw = {"server_url": RELAY, "state_dir": None, "chain_id": 100, "data_edge_address": EDGE}
+    return TotalReclaw.from_bundle(bundle or _bundle(), strict=True, **{**kw, **over})
+
+
+def _client(relay: Relay, state_dir: Path, phrase: str = PHRASE_A) -> TotalReclaw:
+    client = _strict(_bundle(phrase), state_dir=state_dir)
     transport = httpx.MockTransport(relay.handle)
 
     async def get_http() -> httpx.AsyncClient:
@@ -120,15 +121,123 @@ def test_the_relay_address_and_the_state_folder_must_be_given(monkeypatch, tmp_p
     monkeypatch.setenv("TOTALRECLAW_SERVER_URL", RELAY)
     for missing in (None, ""):
         with pytest.raises(ValueError, match="server_url"):
-            TotalReclaw.from_bundle(_bundle(), server_url=missing, strict=True, state_dir=tmp_path)
+            _strict(server_url=missing, state_dir=tmp_path)
     with pytest.raises(ValueError, match="state_dir"):
-        TotalReclaw.from_bundle(_bundle(), server_url=RELAY, strict=True)
+        _strict()
+
+
+@pytest.mark.parametrize("name, value", [
+    ("data_edge_address", None), ("data_edge_address", ""),
+    ("data_edge_address", "0x1234"), ("data_edge_address", "0x" + "zz" * 20),
+    ("chain_id", None), ("chain_id", 0), ("chain_id", "100"), ("chain_id", True),
+])
+def test_the_contract_and_the_chain_must_be_given(tmp_path, name, value):
+    with pytest.raises(ValueError, match=name):
+        _strict(state_dir=tmp_path, **{name: value})
+
+
+def test_without_the_switch_the_contract_and_the_chain_are_not_taken():
+    for over in ({"chain_id": 100}, {"data_edge_address": EDGE}):
+        with pytest.raises(ValueError, match="strict"):
+            TotalReclaw.from_bundle(_bundle(), server_url=RELAY, **over)
+
+
+@pytest.mark.parametrize("billing", [
+    {"tier": "free", "chain_id": 100},
+    {"tier": "free", "data_edge_address": EDGE},
+    {"tier": "pro"},
+    [],
+    {"chain_id": 100, "data_edge_address": "0x" + "c3" * 20},
+    {"chain_id": 84532, "data_edge_address": EDGE},
+])
+async def test_billing_must_name_the_given_contract_and_chain(relay, monkeypatch, tmp_path, billing):
+    world = World()
+    VirtualClock(monkeypatch, world)
+    monkeypatch.setattr("totalreclaw.embedding.get_embedding", lambda t: None)
+    relay.billing = billing
+    client = _client(relay, tmp_path)
+    for _ in range(2):  # asked again, not remembered as resolved
+        with pytest.raises(BundleDataEdgeUnresolvedError):
+            await client.remember("I moved to Lisbon", importance=7)
+    assert world.executed_payloads == [] and relay.paths("/v1/bundler") == []
+    assert (client._chain_id, client._data_edge_address) == (100, EDGE)
+    relay.billing = {"tier": "free", "chain_id": 100,
+                     "data_edge_address": "0x" + "B2" * 20}  # the same, other letters
+    assert await client.resolve_chain_id() == 100
+    assert client._data_edge_address == EDGE
+
+
+FACT_ID = "22222222-2222-4222-8222-222222222222"
+
+
+@pytest.mark.parametrize("billing", [
+    {"chain_id": 100, "data_edge_address": "0x" + "c3" * 20},
+    {"chain_id": 84532, "data_edge_address": EDGE},
+    {"chain_id": 100.0, "data_edge_address": EDGE},
+    {"chain_id": "100", "data_edge_address": EDGE},
+    {"data_edge_address": EDGE},
+])
+async def test_no_write_goes_to_another_contract_and_each_says_that_nothing_was_sent(
+    relay, tmp_path, billing
+):
+    relay.billing = billing
+    client = _client(relay, tmp_path)
+    for write in (
+        lambda: client.remember("I like tea", embedding=[0.1] * 640),
+        lambda: client.forget(FACT_ID),
+        lambda: client.pin_fact(FACT_ID),
+        lambda: client.unpin_fact(FACT_ID),
+        lambda: client.retype(FACT_ID, "preference"),
+        lambda: client.set_scope(FACT_ID, "work"),
+        lambda: client.remember_batch([{"text": "I like tea"}, {"text": "I like rye"}]),
+        lambda: client.complete_forget(FACT_ID),
+    ):
+        with pytest.raises((BundleDataEdgeUnresolvedError, BatchStoreError)) as info:
+            await write()
+        assert info.value.nothing_sent is True
+    assert relay.paths("/v1/bundler") == [] and relay.paths("/v1/subgraph") == []
+    await client.close()
+
+
+async def test_a_refused_write_never_changes_the_contract(relay, tmp_path):
+    client = _client(relay, tmp_path)
+    relay.billing = {"chain_id": 100, "data_edge_address": "0x" + "c3" * 20}
+    assert await client._refresh_data_edge_address(EDGE) is None
+    assert client._data_edge_address == EDGE
+    assert relay.requests == []
+
+
+async def test_a_cancelled_close_can_be_repeated(relay, tmp_path):
+    client = _client(relay, tmp_path)
+    await client._relay.auth.header()
+    now = client._relay.auth._clock()
+    client._relay.auth._clock = lambda: now + 83_000  # past every random renewal time, not expired
+    relay.login_gate = asyncio.Event()
+    renewal = asyncio.ensure_future(client._relay.auth.header())
+    while len(relay.paths("/v1/auth/login")) < 2:
+        await asyncio.sleep(0)
+    closing = asyncio.ensure_future(client.close())
+    await asyncio.sleep(0.05)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    relay.login_gate.set()
+    with pytest.raises(relay_login.SignInClosed):
+        await renewal
+    await client.close()
+    assert relay_login._open == {}
+    assert sorted(relay.paths("/v1/auth/logout")) == ["Bearer tra_stg_1", "Bearer tra_stg_2"]
+
+
+def test_the_client_name_does_not_come_from_the_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    assert _strict(state_dir=tmp_path)._relay.client_id == "python-client"
 
 
 def test_a_core_without_sign_in_is_refused(monkeypatch, tmp_path):
     monkeypatch.setattr(relay_login, "can_sign", lambda: False)
     with pytest.raises(RuntimeError, match="sign"):
-        TotalReclaw.from_bundle(_bundle(), server_url=RELAY, strict=True, state_dir=tmp_path)
+        _strict(state_dir=tmp_path)
 
 
 @pytest.mark.parametrize("challenge", [
@@ -180,7 +289,7 @@ async def test_close_during_a_renewal_gives_the_old_token_to_nobody(relay, tmp_p
     client = _client(relay, tmp_path)
     await client._relay.auth.header()
     now = client._relay.auth._clock()
-    client._relay.auth._clock = lambda: now + 80_000  # renew early
+    client._relay.auth._clock = lambda: now + 83_000  # past every random renewal time, not expired
     relay.login_gate = asyncio.Event()
     renewal = asyncio.ensure_future(client._relay.auth.header())
     while len(relay.paths("/v1/auth/login")) < 2:
@@ -196,8 +305,7 @@ async def test_close_during_a_renewal_gives_the_old_token_to_nobody(relay, tmp_p
 
 
 async def test_a_closed_client_opens_no_connection_and_says_so(relay, tmp_path):
-    client = TotalReclaw.from_bundle(
-        _bundle(), server_url=RELAY, strict=True, state_dir=tmp_path)
+    client = _strict(state_dir=tmp_path)
     await client.close()
     for call in (client.resolve_chain_id, client._relay._get_http, client.status):
         with pytest.raises(relay_login.SignInClosed):
@@ -223,7 +331,7 @@ async def test_pin_and_forget_use_the_given_folder(relay, monkeypatch, tmp_path)
 
 def test_a_cold_model_download_reads_no_variable(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(embedding, "_banner_silenced", False)
-    TotalReclaw.from_bundle(_bundle(), server_url=RELAY, strict=True, state_dir=tmp_path)
+    _strict(state_dir=tmp_path)
     embedding._emit_download_banner()
     embedding._emit_download_done()
     assert capsys.readouterr() == ("", "")
@@ -368,69 +476,3 @@ def test_the_decision_and_feedback_logs_are_in_the_given_folder(monkeypatch, tmp
     log.write_text("not json\n", encoding="utf-8")
     tuning_loop.remove_decision_rows(["x"], state_dir=tmp_path)
     assert log.read_text(encoding="utf-8") == ""
-
-
-FACT_ID = "22222222-2222-4222-8222-222222222222"
-
-
-@pytest.mark.parametrize("billing", [
-    {"chain_id": 100, "data_edge_address": "0x" + "c3" * 20},
-    {"chain_id": 84532, "data_edge_address": EDGE},
-    {"chain_id": 100},
-    {"data_edge_address": EDGE},
-    {"chain_id": 100.0, "data_edge_address": EDGE},
-    {"chain_id": "100", "data_edge_address": EDGE},
-])
-async def test_with_a_fixed_contract_another_one_gets_no_write(relay, tmp_path, billing):
-    relay.billing = billing
-    client = _client(relay, tmp_path, data_edge=EDGE)
-    writes = [
-        lambda: client.remember("I like tea", embedding=[0.1] * 640),
-        lambda: client.forget(FACT_ID),
-        lambda: client.pin_fact(FACT_ID),
-        lambda: client.unpin_fact(FACT_ID),
-        lambda: client.retype(FACT_ID, "preference"),
-        lambda: client.set_scope(FACT_ID, "work"),
-        lambda: client.remember_batch([{"text": "I like tea"}, {"text": "I like rye"}]),
-        lambda: client.complete_forget(FACT_ID),
-    ]
-    for write in writes:
-        with pytest.raises(WrongDataEdgeError) as info:
-            await write()
-        assert info.value.nothing_sent
-    assert relay.paths("/v1/bundler") == []
-    relay.billing = {"chain_id": 100, "data_edge_address": EDGE}
-    assert await client.resolve_chain_id() == 100  # a later good answer works
-    await client.close()
-
-
-@pytest.mark.parametrize("strict", [True, False])
-async def test_a_fixed_contract_is_not_replaced_by_the_variable(relay, monkeypatch, tmp_path, strict):
-    monkeypatch.setenv("TOTALRECLAW_DATA_EDGE_ADDRESS", "0x" + "c3" * 20)
-    relay.billing_status = 500
-    client = _client(relay, tmp_path, data_edge=EDGE, strict=strict)
-    with pytest.raises(BundleDataEdgeUnresolvedError):
-        await client.resolve_chain_id()
-    assert client._data_edge_address is None
-    relay.billing_status = 200
-    await client.resolve_chain_id()
-    assert client._data_edge_address == EDGE
-    await client.close()
-
-
-@pytest.mark.parametrize("address", ["", " ", "0x12", "0x" + "g" * 40, EDGE[2:]])
-def test_a_fixed_contract_must_be_an_address(relay, tmp_path, address):
-    with pytest.raises(ValueError, match="data_edge"):
-        _client(relay, tmp_path, data_edge=address)
-
-
-async def test_a_fixed_contract_stays_after_a_refused_write(relay, tmp_path):
-    client = _client(relay, tmp_path, data_edge=EDGE.upper().replace("0X", "0x"))
-    assert await client.resolve_chain_id() == 100
-    relay.billing = {"chain_id": 100, "data_edge_address": "0x" + "c3" * 20}
-    asked = len(relay.paths("/v1/billing/status"))
-    assert await client._refresh_data_edge_address(client._data_edge_address) is None
-    assert len(relay.paths("/v1/billing/status")) == asked
-    assert await client._refresh_data_edge_address("0x" + "c3" * 20) is None
-    assert client._data_edge_address.lower() == EDGE
-    await client.close()

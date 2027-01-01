@@ -6,7 +6,8 @@ was written a moment ago must be known to all of them. A session ends when it wa
 not used for ``IDLE_S``, or when the vault has no keys any more, is stopped or was
 connected again. Then the client is closed and what the client library holds for
 the account is dropped. That waits while a write is not settled: its outcome is
-known only here. A vault whose keys are deleted waits ``GONE_WAIT_S`` at most.
+known only here. A vault whose keys are deleted does not wait: a call that runs
+ends, and then nothing of the vault stays.
 """
 
 from __future__ import annotations
@@ -42,8 +43,6 @@ IDLE_S: Final = 30 * 60
 PLAN_TTL_S: Final = 2 * 3600
 WRITE_WAIT_S: Final = 20.0
 CLOSE_WAIT_S: Final = 15.0
-# How long a vault whose keys are deleted waits for the outcome of a write.
-GONE_WAIT_S: Final = 600
 # A call goes on when its host hangs up, so the limit of the endpoint does not count it any more.
 MAX_CALLS: Final = 24
 
@@ -61,7 +60,6 @@ class VaultSession:
         self.sealed = sealed  # what it was made from
         self.users = 0
         self.last_used = clock.now()
-        self.gone_since: int | None = None  # its keys are deleted
         self._clock = clock
         self._embedder = embedder
         self._embedding = asyncio.Lock()
@@ -148,7 +146,8 @@ class Sessions:
             parse_bundle_v1(bundle.decode("utf-8")),
             strict=True,
             server_url=self._settings.relay_url,
-            data_edge=self._settings.data_edge,
+            chain_id=self._settings.chain_id,
+            data_edge_address=self._settings.data_edge,
             state_dir=folder,
         )
         if client.wallet_address.lower() != vault_id:  # the account is calculated from the signing key
@@ -161,10 +160,8 @@ class Sessions:
     async def sweep(self) -> None:
         for session in list(self._open.values()):
             now, sealed = self._deps.clock.now(), await self._sealed(session.vault_id)
-            session.gone_since = None if sealed is not None else session.gone_since or now
             if sealed != session.sealed or now - session.last_used >= IDLE_S:
-                gone = session.gone_since is not None and now - session.gone_since >= GONE_WAIT_S
-                await self._end(session, give_up=gone)
+                await self._end(session, give_up=sealed is None)
         await self._delete_folders()
 
     async def _end(self, session: VaultSession, *, give_up: bool = False) -> None:

@@ -897,7 +897,7 @@ class RelayClient:
         if not strict:
             log_tls_notice_once()  # #925: one line on a classical-TLS host
         self._wallet_address = wallet_address
-        self._client_id = _detect_client_id()
+        self._client_id = "python-client" if strict else _detect_client_id()
         self._is_test = is_test or (
             not strict and os.environ.get("TOTALRECLAW_TEST", "").lower() == "true"
         )

@@ -7,17 +7,22 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import json
 import sys
+import threading
 import weakref
 
 import pytest
 
 from tests.fakes.fake_erc4337 import VirtualClock, World
+from tests.test_complete_forget_934 import env  # noqa: F401
 from tests.test_strict_client import PHRASE_B, _client, relay  # noqa: F401
 from totalreclaw import (
     forget_guard, forget_op, forgotten_confirm, local_files, pii, pin_confirm, relay_login, userop,
 )
+from totalreclaw.agent import pending_store
 from totalreclaw.forget_guard import ForgetLedger
+from totalreclaw.imports import own_export
 from totalreclaw.local_files import LockBusy
 
 pytestmark = pytest.mark.sign_in
@@ -46,6 +51,7 @@ def refusing(monkeypatch):
     monkeypatch.setattr(pii, "confirmations", pii.ConfirmationStore())
     monkeypatch.setattr(forgotten_confirm, "confirmations", pii.confirmations)
     monkeypatch.setattr(pin_confirm, "confirmations", pii.ConfirmationStore())
+    monkeypatch.setattr(pii, "_extra_stores", [pin_confirm.confirmations])
     return lambda: pii.refuse_all_questions()
 
 
@@ -73,6 +79,35 @@ def test_a_token_issued_before_is_not_taken(refusing):
     refusing()
     _result, notice = pii.screen_explicit(SECRET, True, asked["confirm_token"])
     _says_nothing_happened(notice)
+
+
+def test_the_stores_themselves_take_and_keep_nothing(refusing):
+    token = pii.confirmations.issue("category", "text")
+    other = pin_confirm.confirmations.issue("category", "text")
+    refusing()
+    assert _untouched()
+    assert pii.confirmations.redeem(token, "category", "text") == "no_confirmations"
+    assert pin_confirm.confirmations.redeem(other, "category", "text") == "no_confirmations"
+    turns = (pii.confirmations._turns, pin_confirm.confirmations._turns)
+    pii.note_turn_completed("c")
+    pii.note_turn_started("c", "m")
+    pii.confirmations.note_turn_completed("c")
+    answers = pii.Answers(token, "c")
+    answers.given.add(b"x")
+    assert answers.redeem(pii.confirmations, "category", "text") == "no_confirmations"
+    result: dict = {}
+    assert not answers.keep(result) and result == {}
+    answers.carry_to(token)
+    answers.spend()
+    with pytest.raises(RuntimeError):
+        pii.confirmations.issue("category", "text")
+    assert _untouched() and (pii.confirmations._turns, pin_confirm.confirmations._turns) == turns
+
+
+async def test_an_import_of_our_own_export_is_refused(refusing):
+    refusing()
+    answer = await own_export.import_own_export(object(), {}, None, "/nowhere")
+    assert "no_confirmations" in json.dumps(answer)
 
 
 @pytest.mark.parametrize("action", ["forget", "unpin", "retype", "set_scope", "remember"])
@@ -183,8 +218,10 @@ async def _use(client) -> None:
     await client.complete_forget("00000000-0000-0000-0000-000000000000", embed=embed)
     client.forget_ledger.record("00000000-0000-0000-0000-000000000001", "gone", None)
     await client.export_all()
-    with client.pending_store._file.lock():
-        pass
+    queue = client.pending_store
+    queue.add([{"text": "queued", "importance": 7, "fact_type": "claim"}], reason="write_failed")
+    queue.finish(queue.take(5))
+    queue.take_given_up_notice()
 
 
 async def test_after_close_and_drop_account_nothing_of_the_vault_is_left(
@@ -287,3 +324,69 @@ async def test_a_batch_over_the_quota_names_what_was_sent_before(relay, monkeypa
         await client.remember_batch([{"text": "one"}, {"text": "two"}])
     _unsent, maybe = batch_outcome_flags(caught.value)
     assert [(op["indices"], op["fact_ids"]) for op in maybe] == [([0], ["f0"])]
+
+
+async def test_drop_account_refuses_while_a_forget_or_a_file_is_in_use(relay, tmp_path):
+    client = _client(relay, tmp_path)
+    account = client.wallet_address
+    lock = forget_op._ACCOUNT_LOCKS.setdefault(account, threading.Lock())
+    with lock:
+        with pytest.raises(userop.AccountNotSettledError):
+            userop.drop_account(account)
+    ledger = client.forget_ledger
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with ledger._file.lock():
+            held.set()
+            release.wait(10)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    try:
+        assert held.wait(10)
+        with pytest.raises(userop.AccountNotSettledError):
+            userop.drop_account(account)
+        assert local_files.account_files(account), "a refusal removes nothing"
+    finally:
+        release.set()
+        thread.join(10)
+    userop.drop_account(account)
+    assert not local_files.account_files(account)
+
+
+async def test_drop_account_refuses_while_a_queued_fact_is_not_saved(relay, monkeypatch, tmp_path):
+    client = _client(relay, tmp_path)
+    queue = client.pending_store
+    monkeypatch.setattr(pending_store, "_UNWRITTEN", {str(queue.path): [{"fact": {}}]})
+    with pytest.raises(userop.AccountNotSettledError):
+        userop.drop_account(client.wallet_address)
+
+
+async def test_a_write_given_up_as_stale_does_not_keep_an_account(relay, monkeypatch, tmp_path):
+    client = _client(relay, tmp_path)
+    account = client.wallet_address
+    monkeypatch.setattr(userop, "_now", lambda: 1000.0)
+    record = userop._park(account, [userop._Attempt("0x1", 1, 1, False)], ["f"], None)
+    userop._pending.clear()
+    userop._stale[account] = [record]
+    with pytest.raises(userop.AccountNotSettledError):
+        userop.drop_account(account)
+    monkeypatch.setattr(userop, "_now", lambda: 1001.0 + userop.STALE_MAX_AGE_S)
+    userop.drop_account(account)
+    assert not userop.pending_records(account)
+
+
+async def test_a_forget_embeds_with_the_function_of_its_caller(env):  # noqa: F811
+    state, client, vault = env
+    fact = vault.add("I am allergic to peanuts", embedding=False)
+    vault.crystal("We talked about food. I am allergic to peanuts. Then about Porto.")
+    asked: list = []
+
+    async def embed(text):
+        asked.append(text)
+        return None
+
+    result = await client.complete_forget(fact, embed=embed)
+    assert result["deleted"] and "I am allergic to peanuts" in asked
+    assert len(asked) == 2, "the fact, and the summary written without it"

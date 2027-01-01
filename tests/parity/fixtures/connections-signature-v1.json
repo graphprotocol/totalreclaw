@@ -1,0 +1,9 @@
+{
+  "note": "Throwaway key (32 bytes 0x11). EIP-191 personal_sign of `message`.",
+  "private_key": "1111111111111111111111111111111111111111111111111111111111111111",
+  "owner": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+  "server": "enclave-staging.totalreclaw.xyz",
+  "nonce": "bm9uY2Utbm9uY2Utbm9uY2Utbm9uY2U",
+  "message": "totalreclaw-connections-v1\nserver: enclave-staging.totalreclaw.xyz\nowner: 0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\nnonce: bm9uY2Utbm9uY2Utbm9uY2Utbm9uY2U",
+  "signature": "0x94c0329ffa1cb3652814acaaefd4bb6b1c506250fa4479802f569240d92ce3fd17d1abde4123ebe94f43428eb460668145d1719a5c4af4cc7af3ef07dd6510021c"
+}

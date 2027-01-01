@@ -28,7 +28,7 @@ from totalreclaw_enclave.clock import FixedClock
 from totalreclaw_enclave.logs import configure_logging
 from totalreclaw_enclave.mcp.registry import ToolCall
 from totalreclaw_enclave.memory.answers import FAILED, NOT_SENT, OUT_OF_SERVICE
-from totalreclaw_enclave.memory.sessions import GONE_WAIT_S, IDLE_S, MAX_CALLS, TOO_MANY
+from totalreclaw_enclave.memory.sessions import IDLE_S, MAX_CALLS, TOO_MANY
 from totalreclaw_enclave.memory.tools import MemoryTools
 
 A, B = account_of(PHRASE_A), account_of(PHRASE_B)
@@ -402,7 +402,7 @@ def set_keys(server: TestClient, sealed: bytes) -> bytes:
 
 
 def test_keys_that_were_taken_away_do_not_wait_for_an_open_write(
-    host: Host, server: TestClient, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+    host: Host, server: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     host.call("status")
     sessions = server.memory.sessions  # type: ignore[attr-defined]
@@ -413,9 +413,6 @@ def test_keys_that_were_taken_away_do_not_wait_for_an_open_write(
 
     monkeypatch.setattr(sessions._open[A].client, "settle_pending_writes", not_settled)
     set_keys(server, b"")
-    sweep(server)
-    assert set(sessions._open) == {A}, "first it waits for the outcome"
-    clock.advance(GONE_WAIT_S)
     sweep(server)
     assert sessions._open == {} and userop.pending_records(A) == []
 

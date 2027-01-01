@@ -18,14 +18,18 @@ const base = readFileSync(join(APP, "public", "_headers"), "utf8");
 
 /** What only the connect page brings. */
 const MARKS = [
-  T.WHAT_IT_CAN_DO.slice(5),
+  T.whatItCanDo("X").slice(1),
   T.TEST_PAGE,
   "enclave-staging.totalreclaw.xyz",
   "pccs.phala.network",
-  "tr-connect-v1",
+  "tr-connect-v2",
   "totalreclaw-pair-v2",
   "/oauth/authorize/continue",
   "mr_service_td is not zero",
+  // Settings: connected assistants.
+  T.SHOW_CONNECTIONS,
+  "/connections/challenge",
+  "totalreclaw-connections-v1",
   // From the proof-checking library.
   "SGX-PCK-CRL-Issuer-Chain",
 ];

@@ -80,7 +80,8 @@ async def test_the_hermes_tool(
         parse_bundle_v1(json.dumps(bundle_of(PHRASE_A))),
         strict=True,
         server_url=relay.url,
-        data_edge=STAGING_DATA_EDGE,
+        chain_id=100,
+        data_edge_address=STAGING_DATA_EDGE,
         state_dir=tmp_path / "state",
     )
     state = MagicMock()

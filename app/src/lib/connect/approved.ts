@@ -4,12 +4,12 @@
  */
 import type { ApprovedMeasurement, AttestationResp, Verified } from "./types";
 
-/** `name` of a dstack key-provider event payload (`{"name":"kms","id":"…"}`), or null. */
-export function keyProviderName(payload: string | undefined): string | null {
+/** A dstack key-provider event payload, `{"name":"kms","id":"…"}`, or null. */
+function parseKeyProvider(payload: string | undefined): { name: string; id: string } | null {
   if (!payload) return null;
   try {
-    const name = (JSON.parse(payload) as { name?: unknown }).name;
-    return typeof name === "string" ? name : null;
+    const { name, id } = JSON.parse(payload) as { name?: unknown; id?: unknown };
+    return typeof name === "string" && typeof id === "string" ? { name, id } : null;
   } catch {
     return null;
   }
@@ -20,8 +20,8 @@ export function findApproved(
   att: AttestationResp,
   approved: readonly ApprovedMeasurement[],
 ): ApprovedMeasurement | null {
-  // No key-provider event, an unreadable one, or another provider: not approved.
-  const keyProvider = keyProviderName(v.keyProvider);
+  // No key-provider event, an unreadable one, or another key service: not approved.
+  const keyProvider = parseKeyProvider(v.keyProvider);
   return (
     approved.find(
       (m) =>
@@ -32,8 +32,9 @@ export function findApproved(
         m.compose_hash === v.composeHash &&
         m.os_image_hash === att.os_image_hash &&
         (v.osImageHash === undefined || m.os_image_hash === v.osImageHash) &&
-        m.key_provider === keyProvider &&
-        (m.app_id === undefined || m.app_id === v.appId),
+        m.key_provider === keyProvider?.name &&
+        m.key_provider_id === keyProvider.id &&
+        m.app_id === v.appId,
     ) ?? null
   );
 }
