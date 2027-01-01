@@ -9,7 +9,7 @@ import logging
 from typing import TYPE_CHECKING, Final
 
 import httpx
-from totalreclaw.userop import session_key_active, session_key_gone
+from totalreclaw.userop import ChainNodeError, session_key_active, session_key_gone
 
 from totalreclaw_enclave.connect import MAX_BLOCK_AGE_S
 from totalreclaw_enclave.oauth.grants import end_connection
@@ -24,11 +24,14 @@ logger = logging.getLogger(__name__)
 RECHECK_S: Final = 300
 # Without a usable answer of the chain a connection goes on this long after the last good one.
 GRACE_S: Final = 3600
-# After one unusable answer no connection is asked about for this long: it is one node.
+# After an unusable answer the chain is not asked again for this long: for nobody if
+# the node failed, and else for the connection whose account was read.
 RETRY_S: Final = 60
 # A node can be a block behind: a "no" is asked again after this.
 AGAIN_S: float = 2.0
 CHAIN_TIMEOUT_S: Final = 10.0
+# For the block and the key together: the block read has its own, shorter limit.
+ASK_TIMEOUT_S: Final = 14.0
 # Apart from the reads for sign-ins, so that strangers cannot use up these places.
 MAX_AT_ONCE: Final = 4
 
@@ -47,6 +50,7 @@ class KeyChecks:
         self._at_once = asyncio.Semaphore(MAX_AT_ONCE)
         self._good: dict[str, int] = {}  # connection -> time of the last good answer
         self._quiet_until = 0
+        self._failed: dict[str, int] = {}  # connection -> time of its last unusable answer
         self._asking: dict[str, asyncio.Lock] = {}
 
     async def ask(self, account: str, address: str) -> bool:
@@ -56,7 +60,7 @@ class KeyChecks:
                 raise RuntimeError("the node gave no usable answer a moment ago")
             try:
                 async with (
-                    asyncio.timeout(CHAIN_TIMEOUT_S),
+                    asyncio.timeout(ASK_TIMEOUT_S),
                     httpx.AsyncClient(timeout=CHAIN_TIMEOUT_S) as http,
                 ):
                     return await session_key_active(
@@ -67,7 +71,7 @@ class KeyChecks:
                         self._settings.data_edge,
                         max_block_age_s=MAX_BLOCK_AGE_S,
                     )
-            except Exception:
+            except ChainNodeError:
                 self._quiet_until = self._deps.clock.now() + RETRY_S
                 raise
 
@@ -80,6 +84,9 @@ class KeyChecks:
             good = self._good.get(grant_id, row["created_at"])
             if not fresh and now - good < RECHECK_S:
                 return Verdict.GOOD
+            last_good = Verdict.GOOD if now - good <= GRACE_S else Verdict.UNKNOWN
+            if now - self._failed.get(grant_id, -RETRY_S) < RETRY_S:
+                return last_good
             try:
                 active = await self.ask(row["vault_id"], row["key_address"])
                 if not active:
@@ -87,7 +94,8 @@ class KeyChecks:
                     active = await self.ask(row["vault_id"], row["key_address"])
             except Exception as exc:
                 logger.warning("memory.key.unchecked", extra={"error": type(exc).__name__})
-                return Verdict.GOOD if now - good <= GRACE_S else Verdict.UNKNOWN
+                self._failed[grant_id] = now
+                return last_good
             if active:
                 self._good[grant_id] = now
                 return Verdict.GOOD
@@ -112,6 +120,7 @@ class KeyChecks:
         )
         session_key_gone(vault_id, row["key_address"])
         self._good.pop(grant_id, None)
+        self._failed.pop(grant_id, None)
         self._asking.pop(grant_id, None)
         if keys_deleted:
             self._deps.vault_removed(vault_id)

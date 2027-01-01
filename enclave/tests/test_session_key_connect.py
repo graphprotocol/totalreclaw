@@ -494,7 +494,7 @@ def test_one_failed_answer_counts_for_every_connection(
 
     async def broken(*args: Any, **kw: Any) -> bool:
         asked.append(args)
-        raise RuntimeError("no answer")
+        raise userop.ChainNodeError("no answer")
 
     monkeypatch.setattr(key_checks, "session_key_active", broken)
     clock.advance(key_checks.RECHECK_S)
@@ -542,3 +542,27 @@ def test_the_owners_key_signs_nothing_after_a_sign_in_with_its_own_key(
         new = Assistant(http, keys, clock)
         assert "error" not in new.save("User likes tea")
         assert keys.used[-1] == new.key
+
+
+def test_a_failed_read_of_one_account_counts_for_its_connection_only(
+    server: TestClient, keys: KeyWorld, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine, theirs = Assistant(server, keys, clock), Assistant(server, keys, clock)
+    asked: list[str] = []
+
+    async def theirs_fails(http: Any, account: str, key: str, *args: Any, **kw: Any) -> bool:
+        asked.append(key)
+        if key == theirs.key:  # the code of that account answers with an error of the node
+            raise RuntimeError("eth_call failed: out of gas")
+        return True
+
+    monkeypatch.setattr(key_checks, "session_key_active", theirs_fails)
+    clock.advance(key_checks.RECHECK_S)
+    theirs.call("recall", query="anything")
+    theirs.call("recall", query="anything")
+    assert asked == [theirs.key]  # not asked again at once
+    assert "error" not in mine.call("recall", query="anything")
+    assert asked == [theirs.key, mine.key]
+    clock.advance(key_checks.RETRY_S)
+    theirs.call("recall", query="anything")
+    assert asked == [theirs.key, mine.key, theirs.key]

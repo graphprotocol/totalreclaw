@@ -934,6 +934,13 @@ def use_session_key(sender: str, key_address: str) -> None:
     _session_counters[key] = key_address
 
 
+BLOCK_READ_TIMEOUT_S = 8.0
+
+
+class ChainNodeError(RuntimeError):
+    """The chain node itself gave no usable answer."""
+
+
 async def _fresh_block(http: httpx.AsyncClient, rpc_url: str, max_age_s: int) -> str:
     """The number of the node's newest block. Raises if that block is old."""
     resp = await http.post(
@@ -963,11 +970,17 @@ async def session_key_active(
     """Whether the account takes writes of this key to this contract, as the chain
     says now. An account without the key list answers ``False``; a failed read
     raises. ``max_block_age_s``: a node whose newest block is older than this has
-    failed too."""
+    failed too. :class:`ChainNodeError` says that the node itself failed; any
+    other error is about the read of this account, whose code can be anything."""
     data = "0x" + bytes(totalreclaw_core.encode_get_session_key(key_address)).hex()
     block = "latest"
     if max_block_age_s is not None:
-        block = await _fresh_block(http, _rpc_url_for_chain(chain_id), max_block_age_s)
+        try:
+            block = await asyncio.wait_for(
+                _fresh_block(http, _rpc_url_for_chain(chain_id), max_block_age_s), BLOCK_READ_TIMEOUT_S
+            )
+        except Exception as exc:
+            raise ChainNodeError(f"the node gave no fresh block ({type(exc).__name__}: {exc})") from exc
     resp = await http.post(
         _rpc_url_for_chain(chain_id),
         json={"jsonrpc": "2.0", "method": "eth_call", "params": [{"to": account, "data": data}, block], "id": 1},

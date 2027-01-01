@@ -187,7 +187,8 @@ Without a usable answer of the chain a connection goes on for at most 1 hour aft
 the last good one; then its calls get "try again later" and nothing is deleted.
 After a restart the 1 hour counts from the sign-in.
 A node whose newest block is older than 90 seconds gives no usable answer. After
-one unusable answer the server asks for no connection for 60 seconds. While a
+the node fails so, the server asks for no connection for 60 seconds; an error in
+the read of one account counts only for that connection, for 60 seconds. While a
 sign-in of the vault is under way, the end of its last connection keeps the keys
 of the vault.
 
