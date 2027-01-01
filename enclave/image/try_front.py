@@ -1,6 +1,6 @@
 """Use the front door as its clients do, and as somebody who wants to block it.
 
-python image/try_front.py <port of the front container> <host name> [certificate | word <word>]
+python image/try_front.py <port on this computer> <host name> [certificate | word <word>]
 """
 
 from __future__ import annotations

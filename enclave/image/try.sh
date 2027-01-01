@@ -41,11 +41,14 @@ json.dump(inputs, open(sys.argv[2], "w"))
 PY
 docker run --rm --volume "$PWD/deploy:/w/deploy:ro" --volume "$work:/work" --workdir /w enclave:built \
   python -m deploy.app_compose make /work/inputs.json /work/app-compose.json
-# What changes here: the name of the image, which is in no registry, and the certificate server.
+# What changes here: the name of the image, which is in no registry, the certificate server, and
+# the port on this computer: any free one, because port 443 is sometimes in use on a CI machine.
 python3 - "$work" <<'PY'
 import json, sys
 inner = json.loads(json.load(open(sys.argv[1] + "/app-compose.json"))["docker_compose_file"])
 inner["services"]["enclave"]["image"] = "enclave:built"
+assert inner["services"]["front"]["ports"] == ["443:8443"]
+inner["services"]["front"]["ports"] = ["127.0.0.1::8443"]
 front = inner["services"]["front"]["environment"]
 real = "https://acme-v02.api.letsencrypt.org/directory;"
 assert real in front["FRONT_CONF"]
@@ -66,7 +69,7 @@ test ! -e /var/lib/docker/old'
 start_script
 sudo PYTHONPATH="$PWD" "$(command -v python3)" -m tests.fake_machine /var/run/dstack.sock &
 compose=(docker compose --project-name enclave-try --file "$work/docker-compose.yaml" --file image/try.compose.yaml)
-trap 'sudo ss -tanp "sport = :443"; "${compose[@]}" logs; "${compose[@]}" down --volumes; sudo pkill -f tests.fake_machine' EXIT
+trap '"${compose[@]}" logs; "${compose[@]}" down --volumes; sudo pkill -f tests.fake_machine' EXIT
 until [ -S /var/run/dstack.sock ]; do sleep 1; done
 healthy() {
   for _ in $(seq 60); do
@@ -82,8 +85,12 @@ print(json.load(urllib.request.urlopen(base + "/.well-known/totalreclaw-enclave.
 "${compose[@]}" up --detach
 healthy
 "${compose[@]}" exec -T enclave sh -c 'test "$(id -u)" = 10001 && test -s /data/enclave.sqlite3 && ! touch /app/x 2>/dev/null'
-front=(python3 image/try_front.py 443 enclave-staging.example.org)
-before=$("${front[@]}" certificate)
+front() {  # the port is another one after each start
+  local at
+  at=$("${compose[@]}" port front 8443)
+  python3 image/try_front.py "${at##*:}" enclave-staging.example.org "$@"
+}
+before=$(front certificate)
 # The certificate is kept from here on, but the test certificate server makes a new root at each start.
 docker run --rm --network enclave-try_default enclave:built python -c '
 import ssl, urllib.request
@@ -100,8 +107,8 @@ echo "== the ways out"
 "${compose[@]}" exec -T enclave python - < image/try_ways_out.py
 
 echo "== the front door"
-test "$before" = "$("${front[@]}" certificate)"
-"${front[@]}"
+test "$before" = "$(front certificate)"
+front
 if "${compose[@]}" logs front | grep -E "connect/x|192\.0\.2"; then
   echo "the front door wrote a path or an address into its log"
   exit 1
@@ -113,7 +120,7 @@ data=/dstack/persistent/enclave
 sudo cp -a "$data" "$work/kept"
 sudo sh -c "rm -f $data/enclave.sqlite3-*; yes damaged | head -c 8192 > $data/enclave.sqlite3"
 "${compose[@]}" start enclave
-"${front[@]}" word storage
+front word storage
 "${compose[@]}" stop enclave
 sudo rm -rf "$data"
 sudo mv "$work/kept" "$data"
