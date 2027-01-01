@@ -14,19 +14,19 @@ Ask: "Export my memories". You get JSON, which is the copy to keep. Ask for Mark
 - Nothing deletes the file: move it to a safe place, and delete it when you no longer need it.
 - If the memory service cannot be read, nothing is exported and you are told. If some memories cannot be decrypted, the export says how many are missing; try the export again.
 
-This needs an MCP server version that lists export as available. Older versions say that export is not available.
+This needs MCP server 3.11.0 (not released yet). Released versions say that export is not available: use the [web vault](#web-vault).
 
 ## Hermes
 
 Ask the agent to export your memories. The export is saved in the same folder, and nothing deletes it.
 
-Hermes 2.7.0 and older delete export files after 24 hours. Update to 2.7.1 before you export.
+Hermes 2.7.0 and older delete export files after 24 hours: move the file to another folder at once, or use the [web vault](#web-vault).
 
 ## OpenClaw
 
 Run `openclaw totalreclaw export` in your own terminal. It saves the file and tells you the path. Add `--format markdown` for a copy to read.
 
-Use plugin 3.5.1 or newer: older versions do not export every memory.
+Released plugin versions do not export every memory. This needs plugin 3.6.0 (not released yet); until then use the [web vault](#web-vault).
 
 ## Importing an export file (OpenClaw)
 
